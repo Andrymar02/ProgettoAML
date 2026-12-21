@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ProgettoAML — dati e checkpoint pesanti: vivono su Drive, non nel repo
+# (vedi README.md e docs/divisione_lavoro.md per la struttura su Google Drive)
+/data/
+/splats/
+/poses/
+/renders/
+/anomaly_maps/
+/synthetic/
+/checkpoints/
+third_party/

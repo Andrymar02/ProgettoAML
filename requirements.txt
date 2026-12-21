@@ -1,0 +1,16 @@
+# Dipendenze comuni del progetto. Le dipendenze specifiche di SplatPose
+# (third_party/SplatPose/requirements.txt) si installano separatamente, vedi
+# notebooks/00_setup_colab.ipynb.
+
+torch
+torchvision
+numpy
+scipy
+opencv-python-headless
+scikit-image
+scikit-learn
+pandas
+matplotlib
+tqdm
+pillow
+plyfile
