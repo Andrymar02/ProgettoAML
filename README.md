@@ -10,6 +10,8 @@ Paper di riferimento: *SplatPose & Detect* (Kruse et al., CVPRW 2024). TA: Silvi
 
 Piano di lavoro completo (ruoli, timeline, contratto dati, dipendenze, piani B): **[docs/divisione_lavoro.md](docs/divisione_lavoro.md)**.
 
+Per iniziare a lavorare con il tuo assistente AI (Claude o Gemini): incolla il prompt in **[docs/prompt_onboarding.md](docs/prompt_onboarding.md)** come primo messaggio, poi digli chi sei tra Andrea, Angelo, Francesco e Germana. Se usi Claude Code dentro una copia clonata del repo, il file `CLAUDE.md` alla radice gli dà già lo stesso contesto in automatico.
+
 ## I quattro blocchi del progetto
 
 1. **Parte 1** (Andrea): riproduzione di SplatPose su 4 classi MAD-Sim + ablation su 3 iperparametri.
