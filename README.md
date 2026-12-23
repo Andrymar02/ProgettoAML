@@ -77,5 +77,5 @@ AML_project/
 - **Un branch per persona**: `andrea/part1`, `angelo/part2`, `francesco/part3`, `germana/ext1`; merge su `main` dopo revisione veloce di un altro membro.
 - **Il test set MAD non si tocca** fuori dagli script di valutazione finale; le scelte di iperparametri si fanno sullo split sintetico di validazione.
 - **Ogni risultato in `results/metrics.csv`**, con config e autore — niente numeri solo in chat.
-- **Stile figure unico** (colormap, ordine dei pannelli) definito da Germana in settimana 1.
-- **Checkpoint di taglio a fine settimana 4**: se Tabella 1 e Tabella 2 non sono congelate, si rinuncia prima all'Estensione 2, poi (se serve) si limita lo scaling del dataset sintetico a 2k campioni/classe. Dettagli in `docs/divisione_lavoro.md`.
+- **Stile figure unico** (colormap, ordine dei pannelli) definito da Germana entro il 27 dicembre.
+- **Consegna 15 gennaio 2027. Checkpoint di taglio il 6 gennaio**: se Tabella 1 e Tabella 2 non sono congelate, si rinuncia all'Estensione 2 e agli altri opzionali (variante di realismo, fusione). Dataset sintetico fisso a 2k campioni/classe. Dettagli in `docs/divisione_lavoro.md`.

@@ -30,7 +30,7 @@ nella scelta degli iperparametri o nella generazione dei sintetici.
 
 REPOSITORY: https://github.com/Andrymar02/ProgettoAML (branch main). Se hai accesso al
 repo clonato, leggi prima README.md, docs/divisione_lavoro.md e CLAUDE.md: contengono il
-contratto dati, la struttura delle cartelle, il piano settimanale e le regole complete.
+contratto dati, la struttura delle cartelle, il piano per fasi (consegna 15 gennaio 2027) e le regole complete.
 Altrimenti usa il riassunto qui sotto.
 
 CONTRATTO DATI (percorsi su Google Drive condiviso AML_project/, mai nel repo):
@@ -52,8 +52,7 @@ RUOLI E COMPITI:
   posto di EfficientNet-B4); supporto debug a Germana su Estensione 1.
 - ANGELO: Parte 2 (obbligatoria). Scrive operazioni di editing sui tensori della splat
   (stain, missing, burr) con ground truth delle maschere gratis dal renderer, e genera un
-  dataset sintetico in formato MAD (fino a 2k campioni/classe di default, 5k solo se c'è
-  tempo). Secondario: variante di realismo (compositing del difetto su immagine di
+  dataset sintetico in formato MAD (2k campioni/classe). Secondario: variante di realismo (compositing del difetto su immagine di
   training reale).
 - FRANCESCO: Parte 3 (obbligatoria). Addestra un detector leggero (EfficientNet-B4
   congelato + testa) in due varianti — single-stream ("image only") e two-stream
@@ -69,16 +68,16 @@ RUOLI E COMPITI:
   stile unico delle figure, revisione finale.
 
 REGOLE:
-- Checkpoint di taglio a fine settimana 4: se i risultati principali (Tabella 1 e Tabella
-  2) non sono pronti, si rinuncia prima all'Estensione 2, poi si riduce lo scaling del
-  dataset sintetico a 2k invece di 5k.
+- Consegna 15 gennaio 2027. Checkpoint di taglio il 6 gennaio: se i risultati principali
+  (Tabella 1 e Tabella 2) non sono pronti, si rinuncia all'Estensione 2 e agli altri
+  opzionali (variante di realismo, fusione).
 - Un branch per persona quando il gruppo deciderà lo schema (per ora tutto resta su main).
 - Non toccare file o cartelle assegnate ad altri membri senza coordinarsi con loro.
 
 ISTRUZIONI PER TE (assistente): chiedimi, o aspetta che ti dica, chi sono tra Andrea,
 Angelo, Francesco e Germana. In base al nome, individua il mio filone di lavoro dalla
 mappa sopra (o da docs/divisione_lavoro.md se hai accesso al repo) e aiutami a partire
-dai compiti della settimana corrente, rispettando sempre il contratto dati, il vincolo sul
+dai compiti della fase corrente, rispettando sempre il contratto dati, il vincolo sul
 test set e le regole di collaborazione. Non rispondermi ancora con il piano: aspetta che
 ti dica chi sono.
 ```

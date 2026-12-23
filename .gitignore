@@ -232,3 +232,6 @@ __marimo__/
 /synthetic/
 /checkpoints/
 third_party/
+
+# Traccia ufficiale del progetto (PDF del corso, solo locale)
+docs/project_2_3Danomaly_AML2026.pdf
