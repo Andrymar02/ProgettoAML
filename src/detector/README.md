@@ -12,3 +12,41 @@ MAD-Sim usando pose e riferimenti stimati da SplatPose (Parte 1):
   tipi non visti, scaling, cross-object 4×4.
 
 Serve anche per l'Estensione 2 lato teste (stesse due teste con feature DINOv2).
+
+## File
+
+| File | Cosa contiene | Step |
+|---|---|---|
+| `common.py` | Percorsi Drive, classi, costanti prese da SplatPose, etichette `parte` per il CSV, `set_seed`, `RunConfig`, `save_config` | 1 |
+| `mock.py` | Difetti 2D generati al volo (`MockDataset`); mai salvati né su Drive né nel repo | 2 |
+| `data.py` | `TripletDataset` (sintetici, split per `edit_id`) e `MadTestDataset` (solo valutazione) | 3 |
+| `model.py` | Backbone EfficientNet-B4 di SplatPose congelato + teste single/two-stream | 4 |
+| `losses.py` | Focal + Dice, score immagine come SplatPose | 5 |
+| `train.py` | Training di una variante, checkpoint in `checkpoints/detector/<variante>/` | 6 |
+| `evaluate.py` | Test MAD-Sim, confronto con SplatPose, `append_to_metrics_csv` (identica a quella di `src/splatpose/run_class.py`) | 7 |
+
+Il notebook `notebooks/part3_detector.ipynb` importa questi moduli e lancia gli esperimenti; la
+logica sta solo qui.
+
+## Cosa riusiamo da SplatPose (letto in `third_party/SplatPose/train_and_render.py`)
+
+- **Backbone:** EfficientNet-B4 dell'implementazione inclusa nel repo ufficiale (pesi
+  `efficientnet-b4-6ed6700e.pth`), `outlayers [1,2,3,4]` → blocchi `[1,5,9,21]`, canali
+  `[24,32,56,160]`, stride `[2,4,8,16]`. Non timm: i pesi B4 di timm sono diversi.
+- **Input:** resize a 224, normalizzazione ImageNet.
+- **Mappa fissa:** MSE per pixel sull'RGB normalizzato + per ogni layer MSE sommata sui canali e
+  riportata a 224; smoothing gaussiano `sigma=4`; normalizzazione min-max su tutto il test.
+- **Score immagine:** massimo della mappa. Le metriche si calcolano a 224×224 (maschere ridotte
+  con nearest).
+
+## Convenzioni (allineate alla Parte 1)
+
+- `third_party/SplatPose/` resta intoccato: il backbone si importa da lì, non si copia né si
+  modifica (come in `src/splatpose/`).
+- Classi con i codici MAD (`02Unicorn`, `03Mallard`, `07Owl`, `16Cat`), gli stessi di
+  `run_class.py --class`.
+- Righe di `results/metrics.csv` scritte come `run_class.py`: stesso ordine di colonne, data ISO.
+  Colonna `parte`: `parte3_tabella2`, `parte3_tipi`, `parte3_scaling`, `parte3_crossobject`
+  (Andrea usa `parte1_riproduzione`). Colonna `config`: la variante, es.
+  `two_stream_synthetic_all_full_s0` (`RunConfig.config_label`).
+- Commenti e docstring nel codice in inglese, README in italiano.
