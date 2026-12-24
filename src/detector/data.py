@@ -14,8 +14,8 @@ prepared exactly like SplatPose does: RGB, resized to 224, ImageNet-normalized; 
 resized with nearest neighbour and stored as {0, 1}.
 
 Defect types are always MAD's names (Stains / Missing / Burrs, as in the test folders):
-mocks use them, and Angelo writes them in meta.json as {"type": "Stains"}. How Andrea names
-the test renders is still an assumption, kept in one place (render_name).
+mocks use them, and Angelo writes them in meta.json as {"type": "Stains"}. Per-image files of the
+test set (Andrea's renders, maps, poses) are keyed by image_id: <type>_<name>, e.g. Burrs_0.
 """
 
 from __future__ import annotations
@@ -41,11 +41,18 @@ def check_type(name: str, where: str = "") -> str:
     return name
 
 
+def image_id(defect_type: str, stem: str) -> str:
+    """Unique id of a MAD-Sim test image, the key shared by every per-image file of the data
+    contract (renders, anomaly maps, poses, scores.csv). MAD-Sim reuses file names across
+    folders (test/Burrs/0.png, test/Missing/0.png, test/good/0.png), so the type must be in
+    it: <type>_<name>, e.g. "Burrs_0", "good_12". See "Convenzioni sui nomi" in
+    docs/divisione_lavoro.md."""
+    return f"{defect_type}_{stem}"
+
+
 def render_name(defect_type: str, stem: str) -> str:
-    """File name of Andrea's render for a test image. MAD-Sim reuses names across folders
-    (test/Burrs/0.png, test/Missing/0.png, test/good/0.png), so the type must be in the name.
-    ASSUMPTION until agreed with Andrea: <type>_<name>.png, e.g. Burrs_0.png."""
-    return f"{defect_type}_{stem}.png"
+    """File name of Andrea's render for a test image: <image_id>.png, e.g. Burrs_0.png."""
+    return f"{image_id(defect_type, stem)}.png"
 
 
 # --- Loading at SplatPose's resolution --------------------------------------------------------
@@ -159,7 +166,7 @@ class MadTestDataset(Dataset):
     """MAD-Sim test images (good + Stains/Missing/Burrs) for evaluation only.
 
     Each sample: image, mask (empty for good), label (0 normal, 1 defective), type, name
-    (e.g. "Burrs/0") and, when Andrea's renders exist, ref. Until they do, the dataset still
+    (the image id, e.g. "Burrs_0") and, when Andrea's renders exist, ref. Until they do, the dataset still
     loads without "ref" (enough for the single-stream head); require_ref=True makes a missing
     render an error instead, for the two-stream evaluation.
     """
@@ -181,7 +188,7 @@ class MadTestDataset(Dataset):
                     "label": int(dtype != "good"),
                     "mask_path": None if dtype == "good" else class_dir / "ground_truth" / dtype / f"{p.stem}_mask.png",
                     "ref_path": renders_dir / render_name(dtype, p.stem),
-                    "name": f"{dtype}/{p.stem}",
+                    "name": image_id(dtype, p.stem),
                 })
         if not self.items:
             raise FileNotFoundError(f"no test images in {class_dir / 'test'}")

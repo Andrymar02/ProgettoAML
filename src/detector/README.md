@@ -77,13 +77,14 @@ python -c "from src.detector.mock import MockDataset, preview; \
 preview(MockDataset('02Unicorn', n=8, fixed=True), n=8, path='/tmp/mock.png')"
 ```
 
-## Ipotesi da confermare con gli altri (step 3)
+## Convenzioni sui nomi
 
-Ognuna sta in un solo punto di `data.py`, per cambiarla facilmente:
+Sono scritte nel contratto dati (`docs/divisione_lavoro.md`, sezione "Convenzioni sui nomi").
+Nel codice di questa cartella:
 
-- **Nomi dei render di test (Andrea):** in MAD-Sim i nomi si ripetono tra le cartelle
-  (`test/Burrs/0.png`, `test/good/0.png`, ...), quindi `renders/<classe>/default/<nome_img>.png`
-  deve contenere il tipo. Ipotesi: `<tipo>_<nome>.png`, es. `Burrs_0.png` (`render_name`).
-- **Tipo di difetto in `meta.json` (Angelo):** campo `"type"` con i nomi di MAD, identici alle
-  cartelle di test: `"Stains"`, `"Missing"`, `"Burrs"`. Anche i mock usano questi nomi; qualunque
-  altro nome dà errore (`check_type`).
+- `data.image_id` → `<tipo>_<nome>` (es. `Burrs_0`): campo `name` dei campioni di test e nome dei
+  render (`render_name`). Da confermare con Andrea.
+- `data.check_type` → solo `Stains` / `Missing` / `Burrs` in `meta.json` (campo `"type"`). Da
+  confermare con Angelo.
+- `common.RunConfig.config_label` / `run_name` → colonna `config` di `metrics.csv` e cartella dei
+  checkpoint.
