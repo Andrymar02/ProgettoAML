@@ -35,9 +35,11 @@ Altrimenti usa il riassunto qui sotto.
 
 CONTRATTO DATI (percorsi su Google Drive condiviso AML_project/, mai nel repo):
 - Andrea produce: splats/<classe>/default/point_cloud.ply, poses/<classe>/default/
-  test_poses.pt, renders/<classe>/default/<img>.png, anomaly_maps/<classe>/default/
-  <img>.npy + scores.csv
+  test_poses.pt, renders/<classe>/default/<id_img>.png, anomaly_maps/<classe>/default/
+  <id_img>.npy + scores.csv; <id_img> = <tipo>_<nome> dell'immagine di test (es. Burrs_0)
 - Angelo produce: synthetic/<classe>/<edit_id>/{image,ref,mask}/<vista>.png + meta.json
+  con "type" = Stains | Missing | Burrs (nomi delle cartelle di test di MAD)
+- Convenzioni complete sui nomi: docs/divisione_lavoro.md, sezione "Convenzioni sui nomi"
 - Francesco produce: checkpoints/detector/<variante>/
 - Germana produce: src/metrics.py (evaluate(maps, scores, gt_masks, labels) -> dict),
   usato da tutti; e la tabella dell'Estensione 1
