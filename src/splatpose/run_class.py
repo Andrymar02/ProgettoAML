@@ -21,6 +21,7 @@ import argparse
 import csv
 import datetime
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -31,6 +32,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPLATPOSE_DIR = REPO_ROOT / "third_party" / "SplatPose"
 METRICS_CSV = REPO_ROOT / "results" / "metrics.csv"
+
+# Default place to back up splats, same Drive folder structure the notebooks set up.
+# If it's not there (e.g. running outside Colab, or Drive not mounted) we just skip the
+# backup instead of crashing - better to still get the run's numbers than nothing.
+DEFAULT_DRIVE_BACKUP_ROOT = Path("/content/drive/MyDrive/AML_project/splats")
 
 # regexes to grab the numbers train_and_render.py prints at the end of a run
 # (see their script: "pixel ROCAUC: %.3f", "image ROCAUC: %.3f", "aupro: {au_pro}. and other au_roc: ...")
@@ -59,6 +65,36 @@ def poll_gpu_memory(stop_event: threading.Event, samples: list[int]) -> None:
         stop_event.wait(2.0)
 
 
+def sync_result_dir(result_dir: Path, backup_dir: Path | None) -> None:
+    """Copies result_dir (the splat + logs for one run) to backup_dir, e.g. Drive.
+
+    Swallows the "doesn't exist yet" case (training hasn't written anything out yet) and
+    any OS-level copy error, since this runs both repeatedly during training and once at
+    the very end - a transient failure shouldn't kill the run, we just try again later.
+    """
+    if backup_dir is None or not result_dir.exists():
+        return
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(result_dir, backup_dir, dirs_exist_ok=True)
+    except OSError as e:
+        print(f"[run_class] drive backup copy failed, will retry: {e}")
+
+
+def backup_loop(stop_event: threading.Event, result_dir: Path, backup_dir: Path | None, interval: float = 60.0) -> None:
+    """Background thread: re-syncs result_dir to backup_dir every `interval` seconds.
+
+    This is the actual fix for losing a whole run when Colab's free GPU quota cuts out
+    mid-training/mid-pose-estimation: without this, nothing touches Drive until the
+    process finishes cleanly, so a hard cutoff loses everything. With this, whatever was
+    on disk up to ~60s before the cutoff is already safe on Drive.
+    """
+    while not stop_event.is_set():
+        sync_result_dir(result_dir, backup_dir)
+        stop_event.wait(interval)
+    sync_result_dir(result_dir, backup_dir)  # one last sync right before we stop
+
+
 def run_splatpose(
     classname: str,
     gauss_iters: int,
@@ -66,6 +102,7 @@ def run_splatpose(
     seed: int,
     prefix: str,
     data_path: str,
+    backup_dir: Path | None,
 ) -> tuple[str, float, float, float, float, int | None]:
     """Runs train_and_render.py for one class, returns (stdout, wall_seconds, image_auroc,
     pixel_auroc, aupro, peak_mem_mib). AUROC/aupro are NaN if we couldn't parse them.
@@ -88,21 +125,39 @@ def run_splatpose(
     ]
     print(f"[run_class] launching: {' '.join(cmd)} (cwd={SPLATPOSE_DIR})")
 
+    # train_and_render.py builds this exact path itself (see its result_dir), we need to
+    # know it too so we can keep copying it to Drive while the run is still going.
+    result_dir = SPLATPOSE_DIR / data_path / f"results_{prefix}_{seed}" / classname
+    if backup_dir is not None:
+        print(f"[run_class] backing up {result_dir} to {backup_dir} every 60s")
+
     mem_samples: list[int] = []
     stop_polling = threading.Event()
     mem_thread = threading.Thread(target=poll_gpu_memory, args=(stop_polling, mem_samples), daemon=True)
     mem_thread.start()
 
-    start = time.monotonic()
-    proc = subprocess.Popen(
-        cmd, cwd=SPLATPOSE_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    stop_backup = threading.Event()
+    backup_thread = threading.Thread(
+        target=backup_loop, args=(stop_backup, result_dir, backup_dir), daemon=True,
     )
-    lines: list[str] = []
-    # stream output live so we can see training progress instead of staring at a blank screen
-    for line in proc.stdout:  # type: ignore[union-attr]
-        print(line, end="")
-        lines.append(line)
-    proc.wait()
+    backup_thread.start()
+
+    start = time.monotonic()
+    try:
+        proc = subprocess.Popen(
+            cmd, cwd=SPLATPOSE_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        lines: list[str] = []
+        # stream output live so we can see training progress instead of staring at a blank screen
+        for line in proc.stdout:  # type: ignore[union-attr]
+            print(line, end="")
+            lines.append(line)
+        proc.wait()
+    finally:
+        # always sync once more at the end, success or failure/exception - this is what
+        # saves a partially-finished run (e.g. training done, pose estimation crashed)
+        stop_backup.set()
+        backup_thread.join(timeout=120)
     elapsed = time.monotonic() - start
 
     stop_polling.set()
@@ -150,7 +205,24 @@ def main() -> None:
     parser.add_argument("--autore", default="Andrea")
     parser.add_argument("--skip-csv", action="store_true",
                          help="just print the numbers, don't touch metrics.csv (useful for quick tests)")
+    parser.add_argument("--backup-dir", default=None,
+                         help="where to keep syncing the splat while training runs, e.g. a Drive path. "
+                              f"Defaults to {DEFAULT_DRIVE_BACKUP_ROOT} if that exists, else no backup.")
+    parser.add_argument("--no-backup", action="store_true",
+                         help="disable the periodic Drive backup entirely (not recommended on Colab: "
+                              "a GPU quota cutoff mid-run loses everything without it)")
     args = parser.parse_args()
+
+    if args.no_backup:
+        backup_dir = None
+    elif args.backup_dir is not None:
+        backup_dir = Path(args.backup_dir) / args.classname / args.config
+    elif DEFAULT_DRIVE_BACKUP_ROOT.parent.exists():
+        backup_dir = DEFAULT_DRIVE_BACKUP_ROOT / args.classname / args.config
+    else:
+        print("[run_class] WARNING: no Drive backup dir found/given, splat will only live on this "
+              "VM's disk until the run finishes. Pass --backup-dir to fix this.")
+        backup_dir = None
 
     prefix = f"{args.parte}_{args.config}"  # just used to name the wandb/result folder, not logged anywhere
     _, elapsed, image_auroc, pixel_auroc, aupro, peak_mem = run_splatpose(
@@ -160,6 +232,7 @@ def main() -> None:
         seed=args.seed,
         prefix=prefix,
         data_path=args.data_path,
+        backup_dir=backup_dir,
     )
 
     print("\n--- run_class.py summary (note these down for the report, not part of metrics.csv) ---")
