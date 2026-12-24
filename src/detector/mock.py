@@ -19,6 +19,7 @@ Usage:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import cv2
@@ -27,10 +28,12 @@ import torch
 from PIL import Image
 from torch.utils.data import Dataset
 
-from .common import MAD_SIM_DIR, SPLATPOSE_INPUT_SIZE, SPLATPOSE_MEAN, SPLATPOSE_STD
+from .common import DEFECT_TYPES, MAD_SIM_DIR, SPLATPOSE_INPUT_SIZE, denormalize, to_tensor
 
-# rough 2D stand-ins for MAD's Stains, Missing, Burrs; "good" = no defect
-MOCK_TYPES = ["stain", "hole", "paste"]
+# 2D stand-ins for MAD's three defect types, named exactly like MAD's test folders so mocks,
+# synthetic set and test set all speak the same language; "good" = no defect.
+# Stains = recolored spot, Missing = piece replaced by background, Burrs = pasted bit sticking out
+MOCK_TYPES = DEFECT_TYPES
 
 SIZE = SPLATPOSE_INPUT_SIZE
 # defect radii in pixels at 224x224 (an object fills roughly 100-150 px): MAD defects are small
@@ -176,7 +179,7 @@ def _paste(img, obj, rng):
     return out, changed
 
 
-_DEFECTS = {"stain": _stain, "hole": _hole, "paste": _paste}
+_DEFECTS = {"Stains": _stain, "Missing": _hole, "Burrs": _paste}
 
 
 def apply_defect(img: np.ndarray, obj: np.ndarray, kind: str, rng: np.random.Generator,
@@ -236,20 +239,12 @@ def make_mock(img: np.ndarray, alpha: np.ndarray | None, rng: np.random.Generato
 
 # --- Dataset ----------------------------------------------------------------------------------
 
-def to_tensor(img: np.ndarray) -> torch.Tensor:
-    """uint8 HxWx3 -> float 3xHxW, ImageNet-normalized like SplatPose's tf_img."""
-    t = torch.from_numpy(img).permute(2, 0, 1).float() / 255.0
-    mean = torch.tensor(SPLATPOSE_MEAN)[:, None, None]
-    std = torch.tensor(SPLATPOSE_STD)[:, None, None]
-    return (t - mean) / std
-
-
 class MockDataset(Dataset):
     """Mock triplets with the same keys as TripletDataset: {"image", "ref", "mask", "type"}.
 
     - image, ref: float 3x224x224, ImageNet-normalized
     - mask: float 1x224x224 in {0, 1}
-    - type: "stain" | "hole" | "paste" | "good"
+    - type: "Stains" | "Missing" | "Burrs" | "good"
 
     Args:
         classname: MAD class code, e.g. "02Unicorn"; reads <root>/<class>/train/good/*.png.
@@ -295,13 +290,6 @@ class MockDataset(Dataset):
         }
 
 
-def denormalize(t: torch.Tensor) -> np.ndarray:
-    """Inverse of to_tensor, for plotting."""
-    mean = torch.tensor(SPLATPOSE_MEAN)[:, None, None]
-    std = torch.tensor(SPLATPOSE_STD)[:, None, None]
-    return ((t * std + mean).clamp(0, 1).permute(1, 2, 0).numpy() * 255).astype(np.uint8)
-
-
 def preview(ds: Dataset, n: int = 8, path: str | Path | None = None):
     """Grid of n samples (reference / image / mask / image with mask contour) to eyeball that
     the defects sit on the object and the masks match them."""
@@ -323,3 +311,32 @@ def preview(ds: Dataset, n: int = 8, path: str | Path | None = None):
     if path is not None:
         fig.savefig(path, dpi=100)
     return fig
+
+
+def export_mock_triplets(classname: str, out_root: Path | str, n_edits: int = 60,
+                         views_per_edit: int = 3, seed: int = 0, root: Path | str = MAD_SIM_DIR) -> Path:
+    """Writes mocks in the data-contract format <out_root>/<class>/<edit_id>/{image,ref,mask}/
+    <view>.png + meta.json, ONLY to test TripletDataset before Angelo's set exists.
+
+    Write it to a temporary folder outside the repo (it is ignored anyway), never to the shared
+    Drive. A mock "edit" is a defect type shared by `views_per_edit` different training images:
+    not real views of one edit, but enough to exercise the split-by-edit logic.
+    """
+    rng = np.random.default_rng(seed)
+    train_dir = Path(root) / classname / "train" / "good"
+    paths = sorted(p for p in train_dir.iterdir() if p.suffix.lower() in (".png", ".jpg"))
+    out_class = Path(out_root) / classname
+    for e in range(n_edits):
+        edit = out_class / f"mock_{e:04d}"
+        for sub in ("image", "ref", "mask"):
+            (edit / sub).mkdir(parents=True, exist_ok=True)
+        kind = str(rng.choice(MOCK_TYPES))
+        (edit / "meta.json").write_text(json.dumps({"type": kind, "source": "mock"}))
+        for v in range(views_per_edit):
+            img, alpha = load_train_image(paths[int(rng.integers(len(paths)))])
+            obj = object_mask(img, alpha)
+            image, mask = apply_defect(img, obj, kind, rng)
+            Image.fromarray(image).save(edit / "image" / f"{v:03d}.png")
+            Image.fromarray(img).save(edit / "ref" / f"{v:03d}.png")   # clean render, no jitter
+            Image.fromarray(mask).save(edit / "mask" / f"{v:03d}.png")
+    return out_class

@@ -19,7 +19,7 @@ Serve anche per l'Estensione 2 lato teste (stesse due teste con feature DINOv2).
 |---|---|---|
 | `common.py` | Percorsi Drive, classi, costanti prese da SplatPose, etichette `parte` per il CSV, `set_seed`, `RunConfig`, `save_config` | 1 ✓ |
 | `mock.py` | Difetti 2D (stain/hole/paste + 25% normali) generati al volo a 224×224 dalle immagini di training (`MockDataset`, `preview`); mai salvati né su Drive né nel repo | 2 ✓ |
-| `data.py` | `TripletDataset` (sintetici, split per `edit_id`) e `MadTestDataset` (solo valutazione) | 3 |
+| `data.py` | `TripletDataset` (sintetici, split per `edit_id`, filtri `types`/`max_samples`, normali) e `MadTestDataset` (solo valutazione, `ref` se ci sono i render) | 3 ✓ |
 | `model.py` | Backbone EfficientNet-B4 di SplatPose congelato + teste single/two-stream | 4 |
 | `losses.py` | Focal + Dice, score immagine come SplatPose | 5 |
 | `train.py` | Training di una variante, checkpoint in `checkpoints/detector/<variante>/` | 6 |
@@ -76,3 +76,14 @@ conda activate aml            # imposta AML_DRIVE_ROOT
 python -c "from src.detector.mock import MockDataset, preview; \
 preview(MockDataset('02Unicorn', n=8, fixed=True), n=8, path='/tmp/mock.png')"
 ```
+
+## Ipotesi da confermare con gli altri (step 3)
+
+Ognuna sta in un solo punto di `data.py`, per cambiarla facilmente:
+
+- **Nomi dei render di test (Andrea):** in MAD-Sim i nomi si ripetono tra le cartelle
+  (`test/Burrs/0.png`, `test/good/0.png`, ...), quindi `renders/<classe>/default/<nome_img>.png`
+  deve contenere il tipo. Ipotesi: `<tipo>_<nome>.png`, es. `Burrs_0.png` (`render_name`).
+- **Tipo di difetto in `meta.json` (Angelo):** campo `"type"` con i nomi di MAD, identici alle
+  cartelle di test: `"Stains"`, `"Missing"`, `"Burrs"`. Anche i mock usano questi nomi; qualunque
+  altro nome dà errore (`check_type`).

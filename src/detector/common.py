@@ -62,6 +62,23 @@ SPLATPOSE_GAUSSIAN_SIGMA = 4                   # gaussian_filter on the 224x224 
 # Image score = max of the smoothed map. SplatPose then min-max normalizes all maps of a
 # class together: that changes the scale, not the AUROCs.
 
+# --- Image preprocessing shared by every dataset -----------------------------------------------
+
+def to_tensor(img: np.ndarray) -> torch.Tensor:
+    """uint8 HxWx3 -> float 3xHxW, ImageNet-normalized like SplatPose's tf_img."""
+    t = torch.from_numpy(np.ascontiguousarray(img)).permute(2, 0, 1).float() / 255.0
+    mean = torch.tensor(SPLATPOSE_MEAN)[:, None, None]
+    std = torch.tensor(SPLATPOSE_STD)[:, None, None]
+    return (t - mean) / std
+
+
+def denormalize(t: torch.Tensor) -> np.ndarray:
+    """Inverse of to_tensor, for plotting."""
+    mean = torch.tensor(SPLATPOSE_MEAN)[:, None, None]
+    std = torch.tensor(SPLATPOSE_STD)[:, None, None]
+    return ((t * std + mean).clamp(0, 1).permute(1, 2, 0).numpy() * 255).astype(np.uint8)
+
+
 # --- metrics.csv labels -----------------------------------------------------------------------
 # Same convention as Andrea's run_class.py: the 'parte' column says which experiment the
 # row belongs to (he uses "parte1_riproduzione"), the 'config' column says which variant.
