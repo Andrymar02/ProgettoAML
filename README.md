@@ -59,12 +59,15 @@ AML_project/
 | Artefatto | Produttore | Consumatori | Percorso | Formato |
 |---|---|---|---|---|
 | Splat defect-free | Andrea | Angelo, Francesco | `splats/<classe>/default/point_cloud.ply` | .ply standard 3DGS |
-| Pose di test stimate | Andrea | Francesco, Germana | `poses/<classe>/default/test_poses.pt` | dict `{nome_img: matrice 4×4 c2w}` |
-| Riferimenti renderizzati al test | Andrea | Francesco | `renders/<classe>/default/<nome_img>.png` | PNG, stessa risoluzione del test |
-| Mappe SplatPose | Andrea | Francesco, Germana | `anomaly_maps/<classe>/default/<nome_img>.npy` | float32 H×W + `scores.csv` |
-| Dataset sintetico | Angelo | Francesco | `synthetic/<classe>/<edit_id>/{image,ref,mask}/<vista>.png` + `meta.json` | PNG; maschera binaria 0/255 |
+| Pose di test stimate | Andrea | Francesco, Germana | `poses/<classe>/default/test_poses.pt` | dict `{id_img: matrice 4×4 c2w}` |
+| Riferimenti renderizzati al test | Andrea | Francesco | `renders/<classe>/default/<id_img>.png` | PNG, stessa risoluzione del test |
+| Mappe SplatPose | Andrea | Francesco, Germana | `anomaly_maps/<classe>/default/<id_img>.npy` | float32 H×W + `scores.csv` (colonne `id_img,score`) |
+| Dataset sintetico | Angelo | Francesco | `synthetic/<classe>/<edit_id>/{image,ref,mask}/<vista>.png` + `meta.json` | PNG; maschera binaria 0/255; `meta.json` con `"type"` |
 | Modulo metriche | Germana | tutti | `src/metrics.py` | `evaluate(maps, scores, gt_masks, labels) -> dict` |
+| Checkpoint detector | Francesco | report | `checkpoints/detector/<classe>_<config>/` | pesi + `config.json` |
 | Risultati | tutti | Germana (report) | `results/metrics.csv` | una riga per esperimento |
+
+`<id_img>` = `<tipo>_<nome>` dell'immagine di test (es. `Burrs_0`), perché MAD-Sim ripete i nomi dei file tra le cartelle. Classi, tipi di difetto, `meta.json`, colonne di `metrics.csv` e nomi dei checkpoint: vedi **Convenzioni sui nomi** in [docs/divisione_lavoro.md](docs/divisione_lavoro.md).
 
 ## Setup rapido
 

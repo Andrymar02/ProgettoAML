@@ -42,12 +42,44 @@ Tre regole:
 | Artefatto | Produttore | Consumatori | Percorso | Formato |
 |---|---|---|---|---|
 | Splat defect-free | Andrea | Angelo, Francesco | `splats/<classe>/default/point_cloud.ply` | .ply standard 3DGS |
-| Pose di test stimate | Andrea | Francesco, Germana | `poses/<classe>/default/test_poses.pt` | dict `{nome_img: matrice 4×4 c2w}` |
-| Riferimenti renderizzati al test | Andrea | Francesco | `renders/<classe>/default/<nome_img>.png` | PNG, stessa risoluzione del test |
-| Mappe SplatPose | Andrea | Francesco, Germana | `anomaly_maps/<classe>/default/<nome_img>.npy` | float32 H×W + `scores.csv` |
-| Dataset sintetico | Angelo | Francesco | `synthetic/<classe>/<edit_id>/{image,ref,mask}/<vista>.png` + `meta.json` | PNG; maschera binaria 0/255 |
+| Pose di test stimate | Andrea | Francesco, Germana | `poses/<classe>/default/test_poses.pt` | dict `{id_img: matrice 4×4 c2w}` |
+| Riferimenti renderizzati al test | Andrea | Francesco | `renders/<classe>/default/<id_img>.png` | PNG, stessa risoluzione del test |
+| Mappe SplatPose | Andrea | Francesco, Germana | `anomaly_maps/<classe>/default/<id_img>.npy` | float32 H×W + `scores.csv` (colonne `id_img,score`) |
+| Dataset sintetico | Angelo | Francesco | `synthetic/<classe>/<edit_id>/{image,ref,mask}/<vista>.png` + `meta.json` | PNG; maschera binaria 0/255; `meta.json` con `"type"` |
 | Modulo metriche | Germana | tutti | `src/metrics.py` | `evaluate(maps, scores, gt_masks, labels) -> dict` |
+| Checkpoint detector | Francesco | report | `checkpoints/detector/<classe>_<config>/` | pesi + `config.json` |
 | Risultati | tutti | Germana (report) | `results/metrics.csv` | una riga per esperimento |
+
+### Convenzioni sui nomi
+
+Valgono per tutti i file del contratto. Proposte da Francesco il 24/12: Andrea (punti 3-4) e
+Angelo (punto 2) segnalino subito se qualcosa non va per il loro codice, prima di scriverlo.
+
+1. **`<classe>`**: il codice della cartella MAD-Sim, es. `02Unicorn`, `03Mallard`, `07Owl`,
+   `16Cat` (lo stesso di `run_class.py --class`).
+2. **Tipi di difetto**: esattamente i nomi delle cartelle di test di MAD, `Stains`, `Missing`,
+   `Burrs` (più `good` per le immagini normali), ovunque: mock, dataset sintetico, analisi.
+   - `meta.json` di ogni edit ha il campo obbligatorio `"type"` con uno di questi tre valori,
+     es. `{"type": "Stains", ...}`; gli altri campi sono liberi.
+   - `<edit_id>`: nome di cartella libero, unico nella classe.
+   - Una vista è un file `<vista>.png` con lo **stesso nome** in `image/`, `ref/` e `mask/`, e le
+     tre immagini hanno la stessa risoluzione. `ref` è il render pulito alla stessa posa;
+     `mask` è a un canale, 0/255.
+3. **`<id_img>`, id di un'immagine di test**: `<tipo>_<nome>`, es. `Burrs_0`, `good_12`. Serve
+   perché MAD-Sim ripete i nomi dei file tra le cartelle (`test/Burrs/0.png`, `test/good/0.png`,
+   ...). È la stessa chiave in `renders/` (`Burrs_0.png`), `anomaly_maps/` (`Burrs_0.npy`),
+   `test_poses.pt` e `scores.csv`.
+4. **Risoluzione di render e mappe: da decidere.** SplatPose calcola mappe e metriche a 224×224;
+   il contratto oggi dice "stessa risoluzione del test" (800×800).
+5. **`results/metrics.csv`**:
+   - `classe` = codice MAD (punto 1);
+   - `parte` = `parteN_<esperimento>`, es. `parte1_riproduzione`, `parte3_tabella2`,
+     `parte3_tipi`, `parte3_scaling`, `parte3_crossobject`;
+   - `config` = etichetta della variante, es. `default`, `iters_15k`,
+     `two_stream_synthetic_all_full_s0`;
+   - `data` in formato ISO (`2026-12-24`); `autore` = nome.
+6. **Checkpoint del detector**: `checkpoints/detector/<classe>_<config>/` con pesi e
+   `config.json`; `<config>` = `<single|two>_stream_<mock|synthetic>_<tipi|all>_<n|full>_s<seed>`.
 
 ## Ruoli
 
