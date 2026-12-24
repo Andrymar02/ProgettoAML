@@ -36,6 +36,9 @@ RENDERS_DIR = DRIVE_ROOT / "renders"                # Andrea: <class>/default/<i
 ANOMALY_MAPS_DIR = DRIVE_ROOT / "anomaly_maps"      # Andrea: <class>/default/<img_name>.npy
 CHECKPOINTS_DIR = DRIVE_ROOT / "checkpoints" / "detector"
 
+# GPU on Colab, CPU on a laptop without one: the same code runs in both places
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
 # --- Dataset ----------------------------------------------------------------------------------
 
 # MAD class codes, the same strings Andrea passes to run_class.py --class

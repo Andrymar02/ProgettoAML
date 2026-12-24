@@ -17,8 +17,8 @@ Serve anche per l'Estensione 2 lato teste (stesse due teste con feature DINOv2).
 
 | File | Cosa contiene | Step |
 |---|---|---|
-| `common.py` | Percorsi Drive, classi, costanti prese da SplatPose, etichette `parte` per il CSV, `set_seed`, `RunConfig`, `save_config` | 1 |
-| `mock.py` | Difetti 2D generati al volo (`MockDataset`); mai salvati né su Drive né nel repo | 2 |
+| `common.py` | Percorsi Drive, classi, costanti prese da SplatPose, etichette `parte` per il CSV, `set_seed`, `RunConfig`, `save_config` | 1 ✓ |
+| `mock.py` | Difetti 2D (stain/hole/paste + 25% normali) generati al volo a 224×224 dalle immagini di training (`MockDataset`, `preview`); mai salvati né su Drive né nel repo | 2 ✓ |
 | `data.py` | `TripletDataset` (sintetici, split per `edit_id`) e `MadTestDataset` (solo valutazione) | 3 |
 | `model.py` | Backbone EfficientNet-B4 di SplatPose congelato + teste single/two-stream | 4 |
 | `losses.py` | Focal + Dice, score immagine come SplatPose | 5 |
@@ -50,3 +50,29 @@ logica sta solo qui.
   (Andrea usa `parte1_riproduzione`). Colonna `config`: la variante, es.
   `two_stream_synthetic_all_full_s0` (`RunConfig.config_label`).
 - Commenti e docstring nel codice in inglese, README in italiano.
+
+## Eseguire in locale
+
+Lo stesso codice gira su Colab (GPU) e in locale (CPU): i percorsi partono da `AML_DRIVE_ROOT`
+e il device da `common.DEVICE`. In locale si fanno sviluppo e prove rapide (mock, dataloader,
+pochi passi di training); i training completi e la valutazione sul test si fanno su Colab.
+
+Setup una tantum (ambiente conda con Python 3.11 come Colab, torch per CPU):
+
+```bash
+conda create -n aml python=3.11 -y
+conda activate aml
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt efficientnet_pytorch
+# cartella dati locale FUORI dal repo, stessa struttura del Drive condiviso
+conda env config vars set AML_DRIVE_ROOT=$HOME/Universita/aml/AML_project_local -n aml
+```
+
+Dentro `AML_project_local/` si copia solo ciò che serve, con gli stessi sottopercorsi del Drive
+(es. `data/MAD-Sim/<classe>/train/good/`). Uso:
+
+```bash
+conda activate aml            # imposta AML_DRIVE_ROOT
+python -c "from src.detector.mock import MockDataset, preview; \
+preview(MockDataset('02Unicorn', n=8, fixed=True), n=8, path='/tmp/mock.png')"
+```
