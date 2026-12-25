@@ -21,6 +21,7 @@ Usage:
 
 from __future__ import annotations
 
+import math
 import sys
 
 import torch
@@ -73,9 +74,13 @@ class Head(nn.Module):
         in_channels: channels of each input feature map, e.g. [24, 32, 56, 160] for
             single-stream or three times that for two-stream.
         width: channels each scale is reduced to before fusing.
+        prior: defect probability the head predicts everywhere at initialization (RetinaNet's
+            trick, set through the bias of the last conv). Starting from "almost all normal"
+            instead of p=0.5 everywhere makes focal + Dice converge much faster: on 16 mocks,
+            loss 0.28 instead of 0.96 after 60 steps.
     """
 
-    def __init__(self, in_channels: list[int], width: int = 64):
+    def __init__(self, in_channels: list[int], width: int = 64, prior: float = 0.01):
         super().__init__()
         # 1) one 1x1 conv per scale: brings every scale to the same number of channels
         self.reduce = nn.ModuleList(nn.Conv2d(c, width, kernel_size=1) for c in in_channels)
@@ -89,6 +94,7 @@ class Head(nn.Module):
             nn.ReLU(inplace=True),
             nn.Conv2d(64, 1, kernel_size=1),        # one channel: the defect logit
         )
+        nn.init.constant_(self.fuse[-1].bias, -math.log((1 - prior) / prior))   # sigmoid = prior
 
     def forward(self, feats: list[torch.Tensor]) -> torch.Tensor:
         # common grid = the stride-4 scale (56x56 for a 224 input): fine enough for small

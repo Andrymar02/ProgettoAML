@@ -22,7 +22,7 @@ Serve anche per l'Estensione 2 lato teste (stesse due teste con feature DINOv2).
 | `augment.py` | Disturbo del reference (`jitter_reference`: shift, rotazione, blur, colore) che imita un render a posa stimata, più `object_mask` | 3 ✓ |
 | `data.py` | `TripletDataset` (sintetici, split per `edit_id`, filtri `types`/`max_samples`, normali, ref disturbato) e `MadTestDataset` (solo valutazione, `ref` se ci sono i render) | 3 ✓ |
 | `model.py` | `load_splatpose_backbone` (EfficientNet-B4 di SplatPose, congelato), `Head` (unica testa, cambia solo l'input), `Detector` (single/two-stream) | 4 ✓ |
-| `losses.py` | Focal + Dice, score immagine come SplatPose | 5 |
+| `losses.py` | Focal (torchvision, α=0,75) + Dice; `anomaly_maps` (sigmoide + gaussiana σ=4 come SplatPose) e `image_score` (massimo della mappa) | 5 ✓ |
 | `train.py` | Training di una variante, checkpoint in `checkpoints/detector/<variante>/` | 6 |
 | `evaluate.py` | Test MAD-Sim, confronto con SplatPose, `append_to_metrics_csv` (identica a quella di `src/splatpose/run_class.py`) | 7 |
 
