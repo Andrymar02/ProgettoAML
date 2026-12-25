@@ -28,6 +28,7 @@ import torch
 from PIL import Image
 from torch.utils.data import Dataset
 
+from .augment import jitter_reference, object_mask
 from .common import (DEFECT_TYPES, MAD_SIM_DIR, RENDERS_DIR, SPLATPOSE_INPUT_SIZE,
                      SYNTHETIC_DIR, to_tensor)
 
@@ -100,13 +101,19 @@ class TripletDataset(Dataset):
             head must also see normal images: a normal sample is the defect-free render
             (the reference) shown as the image, with an empty mask.
         val_frac: fraction of edits held out for validation.
-        seed: seed for the split, the subsampling and the validation normals.
+        jitter_ref: perturb the reference (small shift, rotation, blur, color) like a render
+            at an estimated pose. Angelo's image and ref come from the same camera and are
+            pixel-identical outside the defect: without this the two-stream head learns
+            "any difference = defect". Only the ref is touched, so image and mask stay
+            aligned. Random at every epoch in train, fixed (seed + index) in val.
+        seed: seed for the split, the subsampling, the validation normals and the
+            validation jitter.
         root: synthetic/ folder (default: the one on the shared Drive).
     """
 
     def __init__(self, classname: str, split: str, types=None, max_samples=None,
-                 p_normal: float = 0.25, val_frac: float = 0.15, seed: int = 0,
-                 root: Path | str = SYNTHETIC_DIR):
+                 p_normal: float = 0.25, val_frac: float = 0.15, jitter_ref: bool = True,
+                 seed: int = 0, root: Path | str = SYNTHETIC_DIR):
         if split not in ("train", "val"):
             raise ValueError("split must be 'train' or 'val'")
         class_dir = Path(root) / classname
@@ -137,7 +144,7 @@ class TripletDataset(Dataset):
         if not self.items:
             raise ValueError(f"no samples left for {classname}/{split} with types={types}")
 
-        self.split, self.p_normal, self.seed = split, p_normal, seed
+        self.split, self.p_normal, self.jitter_ref, self.seed = split, p_normal, jitter_ref, seed
 
     def __len__(self) -> int:
         return len(self.items)
@@ -147,11 +154,24 @@ class TripletDataset(Dataset):
             return np.random.default_rng(self.seed + 10_000 + i).random() < self.p_normal
         return torch.rand(1).item() < self.p_normal   # torch RNG: differs across workers
 
+    def _jitter_rng(self, i: int) -> np.random.Generator:
+        if self.split == "val":       # fixed: the same perturbation every run
+            return np.random.default_rng(self.seed + 20_000 + i)
+        # torch-seeded: different across workers, reproducible with torch.manual_seed
+        return np.random.default_rng(int(torch.randint(0, 2**31 - 1, (1,)).item()))
+
+    def _reference(self, clean: np.ndarray, i: int) -> np.ndarray:
+        if not self.jitter_ref:
+            return clean
+        return jitter_reference(clean, object_mask(clean), self._jitter_rng(i))
+
     def __getitem__(self, i: int) -> dict:
         edit, view, dtype = self.items[i]
-        ref = load_rgb(edit / "ref" / view)
+        clean = load_rgb(edit / "ref" / view)       # defect-free render, same camera as image
+        ref = self._reference(clean, i)
         if self._is_normal(i):
-            return {"image": to_tensor(ref), "ref": to_tensor(ref), "mask": empty_mask(), "type": "good"}
+            # normal sample: the clean render is the image, its perturbed copy the reference
+            return {"image": to_tensor(clean), "ref": to_tensor(ref), "mask": empty_mask(), "type": "good"}
         return {
             "image": to_tensor(load_rgb(edit / "image" / view)),
             "ref": to_tensor(ref),

@@ -28,6 +28,7 @@ import torch
 from PIL import Image
 from torch.utils.data import Dataset
 
+from .augment import background_color, jitter_reference, object_mask
 from .common import DEFECT_TYPES, MAD_SIM_DIR, SPLATPOSE_INPUT_SIZE, denormalize, to_tensor
 
 # 2D stand-ins for MAD's three defect types, named exactly like MAD's test folders so mocks,
@@ -57,28 +58,6 @@ def load_train_image(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
             alpha = np.array(img.getchannel("A").resize((SIZE, SIZE), Image.NEAREST))
         rgb = np.array(img.convert("RGB").resize((SIZE, SIZE), Image.BILINEAR))
     return rgb, alpha
-
-
-def background_color(img: np.ndarray) -> np.ndarray:
-    """MAD-Sim backgrounds are uniform: the median of the image border is the background."""
-    border = np.concatenate([img[0], img[-1], img[:, 0], img[:, -1]])
-    return np.median(border, axis=0)
-
-
-def object_mask(img: np.ndarray, alpha: np.ndarray | None = None, thr: float = 30.0) -> np.ndarray:
-    """Boolean mask of the object.
-
-    With alpha, it is just alpha > 0. Without it, pixels far enough from the background color
-    are the object; a small morphological open/close removes speckles and fills tiny holes.
-    """
-    if alpha is not None:
-        return alpha > 127
-    dist = np.linalg.norm(img.astype(np.float32) - background_color(img), axis=2)
-    mask = (dist > thr).astype(np.uint8)
-    kernel = np.ones((3, 3), np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    return mask.astype(bool)
 
 
 # --- Defect shapes ----------------------------------------------------------------------------
@@ -195,29 +174,6 @@ def apply_defect(img: np.ndarray, obj: np.ndarray, kind: str, rng: np.random.Gen
             out, mask = res
             return out, mask.astype(np.uint8) * 255
     raise RuntimeError(f"could not place a '{kind}' defect: is the object mask empty?")
-
-
-def jitter_reference(img: np.ndarray, obj: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Small perturbation of the reference (1-2 px shift, up to 2 deg rotation, blur, color).
-
-    Without it the mock reference is pixel-identical outside the defect, and the two-stream
-    head would just learn "wherever the difference is non-zero". The real reference is a
-    render at an estimated pose, with small pose and rendering errors: this imitates them.
-    The color change touches only the object: renders and photos share the same plain
-    background, and a uniformly shifted background would be an error that never happens.
-    """
-    gain, bias = rng.uniform(0.95, 1.05), rng.uniform(-6, 6)
-    img = img.astype(np.float32)
-    img[obj] = np.clip(img[obj] * gain + bias, 0, 255)
-    img = img.astype(np.uint8)
-    angle = rng.uniform(-2, 2)
-    tx, ty = rng.uniform(-2, 2, size=2)
-    m = cv2.getRotationMatrix2D((SIZE / 2, SIZE / 2), angle, 1.0)
-    m[:, 2] += (tx, ty)
-    out = cv2.warpAffine(img, m, (SIZE, SIZE), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    if rng.random() < 0.5:                       # renders are often a bit softer than the photo
-        out = cv2.GaussianBlur(out, (0, 0), rng.uniform(0.3, 0.9))
-    return out
 
 
 def make_mock(img: np.ndarray, alpha: np.ndarray | None, rng: np.random.Generator,
