@@ -21,7 +21,7 @@ Serve anche per l'Estensione 2 lato teste (stesse due teste con feature DINOv2).
 | `mock.py` | Difetti 2D (stain/hole/paste + 25% normali) generati al volo a 224×224 dalle immagini di training (`MockDataset`, `preview`); mai salvati né su Drive né nel repo | 2 ✓ |
 | `augment.py` | Disturbo del reference (`jitter_reference`: shift, rotazione, blur, colore) che imita un render a posa stimata, più `object_mask` | 3 ✓ |
 | `data.py` | `TripletDataset` (sintetici, split per `edit_id`, filtri `types`/`max_samples`, normali, ref disturbato) e `MadTestDataset` (solo valutazione, `ref` se ci sono i render) | 3 ✓ |
-| `model.py` | Backbone EfficientNet-B4 di SplatPose congelato + teste single/two-stream | 4 |
+| `model.py` | `load_splatpose_backbone` (EfficientNet-B4 di SplatPose, congelato), `Head` (unica testa, cambia solo l'input), `Detector` (single/two-stream) | 4 ✓ |
 | `losses.py` | Focal + Dice, score immagine come SplatPose | 5 |
 | `train.py` | Training di una variante, checkpoint in `checkpoints/detector/<variante>/` | 6 |
 | `evaluate.py` | Test MAD-Sim, confronto con SplatPose, `append_to_metrics_csv` (identica a quella di `src/splatpose/run_class.py`) | 7 |
