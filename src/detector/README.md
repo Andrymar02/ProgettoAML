@@ -20,7 +20,7 @@ Serve anche per l'Estensione 2 lato teste (stesse due teste con feature DINOv2).
 | `common.py` | Percorsi Drive, classi, costanti prese da SplatPose, etichette `parte` per il CSV, `set_seed`, `RunConfig`, `save_config` | 1 ✓ |
 | `mock.py` | Difetti 2D (stain/hole/paste + 25% normali) generati al volo a 224×224 dalle immagini di training (`MockDataset`, `preview`); mai salvati né su Drive né nel repo | 2 ✓ |
 | `augment.py` | Disturbo del reference (`jitter_reference`: shift, rotazione, blur, colore) che imita un render a posa stimata, più `object_mask` | 3 ✓ |
-| `data.py` | `TripletDataset` (sintetici, split per `edit_id`, filtri `types`/`max_samples`, normali, ref disturbato) e `MadTestDataset` (solo valutazione, `ref` se ci sono i render) | 3 ✓ |
+| `data.py` | `TripletDataset` (sintetici `{image,clean,ref,mask}`, split per `edit_id`, filtri `types`/`max_samples`, normali = `clean` + `ref`, jitter 2D solo sui `ref` non perturbati secondo `meta.json`) e `MadTestDataset` (solo valutazione, `ref` se ci sono i render) | 3 ✓ |
 | `model.py` | `load_splatpose_backbone` (EfficientNet-B4 di SplatPose, congelato), `Head` (unica testa, cambia solo l'input), `Detector` (single/two-stream) | 4 ✓ |
 | `losses.py` | Focal (torchvision, α=0,75) + Dice; `anomaly_maps` (sigmoide + gaussiana σ=4 come SplatPose) e `image_score` (massimo della mappa) | 5 ✓ |
 | `train.py` | `train(cfg)`: allena solo la testa (Adam, loop a iterazioni, flip orizzontale), valida ogni 250 iterazioni sulla validazione sintetica, salva `config.json`, `best.pt` (media AUROC immagine/pixel), `last.pt` (ripresa dopo disconnessione), `log.csv`, `val_preview.png`; `load_trained(run_dir)`; CLI `python -m src.detector.train` | 6 ✓ |

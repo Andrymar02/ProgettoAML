@@ -271,8 +271,12 @@ def preview(ds: Dataset, n: int = 8, path: str | Path | None = None):
 
 def export_mock_triplets(classname: str, out_root: Path | str, n_edits: int = 60,
                          views_per_edit: int = 3, seed: int = 0, root: Path | str = MAD_SIM_DIR) -> Path:
-    """Writes mocks in the data-contract format <out_root>/<class>/<edit_id>/{image,ref,mask}/
+    """Writes mocks in the data-contract format <out_root>/<class>/<edit_id>/{image,clean,ref,mask}/
     <view>.png + meta.json, ONLY to test TripletDataset before Angelo's set exists.
+
+    There is no 3D pose to perturb here, so ref = clean and meta.json says
+    rot_deg = trans_frac = 0: the contract's v1 fallback, on which TripletDataset applies its
+    2D jitter.
 
     Write it to a temporary folder outside the repo (it is ignored anyway), never to the shared
     Drive. A mock "edit" is a defect type shared by `views_per_edit` different training images:
@@ -284,15 +288,18 @@ def export_mock_triplets(classname: str, out_root: Path | str, n_edits: int = 60
     out_class = Path(out_root) / classname
     for e in range(n_edits):
         edit = out_class / f"mock_{e:04d}"
-        for sub in ("image", "ref", "mask"):
+        for sub in ("image", "clean", "ref", "mask"):
             (edit / sub).mkdir(parents=True, exist_ok=True)
         kind = str(rng.choice(MOCK_TYPES))
-        (edit / "meta.json").write_text(json.dumps({"type": kind, "source": "mock"}))
+        unperturbed = {f"{v:03d}": {"rot_deg": 0.0, "trans_frac": 0.0} for v in range(views_per_edit)}
+        (edit / "meta.json").write_text(json.dumps(
+            {"type": kind, "ref_perturbation": unperturbed, "source": "mock"}))
         for v in range(views_per_edit):
             img, alpha = load_train_image(paths[int(rng.integers(len(paths)))])
             obj = object_mask(img, alpha)
             image, mask = apply_defect(img, obj, kind, rng)
             Image.fromarray(image).save(edit / "image" / f"{v:03d}.png")
-            Image.fromarray(img).save(edit / "ref" / f"{v:03d}.png")   # clean render, no jitter
+            Image.fromarray(img).save(edit / "clean" / f"{v:03d}.png")
+            Image.fromarray(img).save(edit / "ref" / f"{v:03d}.png")     # unperturbed pose
             Image.fromarray(mask).save(edit / "mask" / f"{v:03d}.png")
     return out_class

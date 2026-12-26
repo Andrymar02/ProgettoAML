@@ -83,8 +83,26 @@ def _numeric_sort(paths):
 
 # --- Synthetic set (training / validation) ----------------------------------------------------
 
+def _ref_unperturbed(meta: dict, edit: Path, view: str) -> bool:
+    """True if meta.json says this view's ref was rendered at the unperturbed pose
+    (rot_deg = trans_frac = 0, the v1 fallback of the contract). Fails loudly if the
+    required "ref_perturbation" entry is missing, instead of guessing."""
+    key = Path(view).stem
+    try:
+        pert = meta["ref_perturbation"][key]
+        return float(pert["rot_deg"]) == 0 and float(pert["trans_frac"]) == 0
+    except (KeyError, TypeError) as e:
+        raise ValueError(f'{edit}/meta.json: missing "ref_perturbation" -> "{key}" -> '
+                         '"rot_deg"/"trans_frac" (required by the data contract)') from e
+
+
 class TripletDataset(Dataset):
     """(image, reference, mask) triplets of Angelo's synthetic set, one per (edit, view).
+
+    Each view has four files with the same name (contract, "Convenzioni sui nomi", point 2):
+    image/ and mask/ at the view's pose P, clean/ = the same render without the defect at P,
+    ref/ = the default splat rendered at a slightly PERTURBED pose P', like SplatPose's
+    reference at test time. meta.json records the perturbation of each view.
 
     The train/val split is done by edit_id, not by view: two nearby views of the same edit
     look almost the same, so splitting by view would leak and make validation optimistic.
@@ -98,21 +116,24 @@ class TripletDataset(Dataset):
         max_samples: subsample the training split to this many triplets (scaling curve).
             Never applied to validation, so all scaling runs are judged on the same set.
         p_normal: fraction of defect-free samples. Angelo's set only has defects, but the
-            head must also see normal images: a normal sample is the defect-free render
-            (the reference) shown as the image, with an empty mask.
+            head must also see normal images: a normal sample is clean/ shown as the image,
+            with ref/ as the reference and an empty mask.
         val_frac: fraction of edits held out for validation.
-        jitter_ref: perturb the reference (small shift, rotation, blur, color) like a render
-            at an estimated pose. Angelo's image and ref come from the same camera and are
-            pixel-identical outside the defect: without this the two-stream head learns
-            "any difference = defect". Only the ref is touched, so image and mask stay
-            aligned. Random at every epoch in train, fixed (seed + index) in val.
+        jitter_ref: 2D perturbation of the reference (augment.jitter_reference: shift,
+            rotation, blur, color), a stand-in for the 3D pose perturbation. Without any
+            misalignment the two-stream head learns "any difference = defect".
+            None (default) follows the contract: jitter only the views whose meta.json says
+            rot_deg = trans_frac = 0, i.e. a ref rendered at the unperturbed pose (v1
+            fallback); refs already rendered at a perturbed pose are used as they are.
+            True / False force it on / off for every view. Only the ref is touched, so image
+            and mask stay aligned. Random at every epoch in train, fixed (seed + index) in val.
         seed: seed for the split, the subsampling, the validation normals and the
             validation jitter.
         root: synthetic/ folder (default: the one on the shared Drive).
     """
 
     def __init__(self, classname: str, split: str, types=None, max_samples=None,
-                 p_normal: float = 0.25, val_frac: float = 0.15, jitter_ref: bool = True,
+                 p_normal: float = 0.25, val_frac: float = 0.15, jitter_ref: bool | None = None,
                  seed: int = 0, root: Path | str = SYNTHETIC_DIR):
         if split not in ("train", "val"):
             raise ValueError("split must be 'train' or 'val'")
@@ -128,7 +149,8 @@ class TripletDataset(Dataset):
         self.edit_ids = sorted(edits[i].name for i in chosen)
 
         wanted = None if types is None else {check_type(t) for t in types}
-        self.items: list[tuple[Path, str, str]] = []   # (edit_dir, view file name, type)
+        # (edit_dir, view file name, type, ref at the unperturbed pose?)
+        self.items: list[tuple[Path, str, str, bool]] = []
         for name in self.edit_ids:
             edit = class_dir / name
             meta = json.loads((edit / "meta.json").read_text())
@@ -136,7 +158,7 @@ class TripletDataset(Dataset):
             if wanted is not None and dtype not in wanted:
                 continue
             for view in sorted(p.name for p in (edit / "image").glob("*.png")):
-                self.items.append((edit, view, dtype))
+                self.items.append((edit, view, dtype, _ref_unperturbed(meta, edit, view)))
 
         if split == "train" and max_samples is not None and max_samples < len(self.items):
             keep = np.random.default_rng(seed + 1).choice(len(self.items), max_samples, replace=False)
@@ -160,18 +182,19 @@ class TripletDataset(Dataset):
         # torch-seeded: different across workers, reproducible with torch.manual_seed
         return np.random.default_rng(int(torch.randint(0, 2**31 - 1, (1,)).item()))
 
-    def _reference(self, clean: np.ndarray, i: int) -> np.ndarray:
-        if not self.jitter_ref:
-            return clean
-        return jitter_reference(clean, object_mask(clean), self._jitter_rng(i))
+    def _reference(self, ref: np.ndarray, unperturbed: bool, i: int) -> np.ndarray:
+        jitter = unperturbed if self.jitter_ref is None else self.jitter_ref
+        if not jitter:
+            return ref
+        return jitter_reference(ref, object_mask(ref), self._jitter_rng(i))
 
     def __getitem__(self, i: int) -> dict:
-        edit, view, dtype = self.items[i]
-        clean = load_rgb(edit / "ref" / view)       # defect-free render, same camera as image
-        ref = self._reference(clean, i)
+        edit, view, dtype, unperturbed = self.items[i]
+        ref = self._reference(load_rgb(edit / "ref" / view), unperturbed, i)
         if self._is_normal(i):
-            # normal sample: the clean render is the image, its perturbed copy the reference
-            return {"image": to_tensor(clean), "ref": to_tensor(ref), "mask": empty_mask(), "type": "good"}
+            # normal sample: the defect-free render at the same pose as the image, empty mask
+            return {"image": to_tensor(load_rgb(edit / "clean" / view)), "ref": to_tensor(ref),
+                    "mask": empty_mask(), "type": "good"}
         return {
             "image": to_tensor(load_rgb(edit / "image" / view)),
             "ref": to_tensor(ref),
