@@ -24,7 +24,7 @@ Serve anche per l'Estensione 2 lato teste (stesse due teste con feature DINOv2).
 | `model.py` | `load_splatpose_backbone` (EfficientNet-B4 di SplatPose, congelato), `Head` (unica testa, cambia solo l'input), `Detector` (single/two-stream) | 4 ✓ |
 | `losses.py` | Focal (torchvision, α=0,75) + Dice; `anomaly_maps` (sigmoide + gaussiana σ=4 come SplatPose) e `image_score` (massimo della mappa) | 5 ✓ |
 | `train.py` | `train(cfg)`: allena solo la testa (Adam, loop a iterazioni, flip orizzontale), valida ogni 250 iterazioni sulla validazione sintetica, salva `config.json`, `best.pt` (media AUROC immagine/pixel), `last.pt` (ripresa dopo disconnessione), `log.csv`, `val_preview.png`; `load_trained(run_dir)`; CLI `python -m src.detector.train` | 6 ✓ |
-| `evaluate.py` | Test MAD-Sim, confronto con SplatPose, `append_to_metrics_csv` (identica a quella di `src/splatpose/run_class.py`) | 7 |
+| `evaluate.py` | `evaluate_checkpoint(run_dir, test_class)` e `evaluate_splatpose(test_class)`: stesse immagini, maschere 224×224 e `evaluate()` di `src/metrics.py` per entrambi, su tutto il test e per tipo; salva le mappe in `<run_dir>/maps_<classe>/`; righe in `metrics.csv` (`parte3_tabella2` / `_tipi` / `_scaling` / `_crossobject`) senza doppioni; CLI `python -m src.detector.evaluate` | 7 ✓ |
 
 Il notebook `notebooks/part3_detector.ipynb` importa questi moduli e lancia gli esperimenti; la
 logica sta solo qui.
