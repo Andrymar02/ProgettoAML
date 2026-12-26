@@ -1,22 +1,252 @@
 """
 Training loop for one detector head (step 6 of the guide).
 
-Each run saves to Drive, in checkpoints/detector/<run_name>/: weights, config.json and the
-loss curves, as soon as they are produced (Colab can disconnect any time). The best
-checkpoint is picked on the SYNTHETIC validation split, never on the MAD test set.
+Each run saves to Drive, in checkpoints/detector/<run_name>/:
+    config.json   what the run is (variant, class, data, types, samples, seed, ...)
+    best.pt       weights of the head with the best validation score (the backbone is
+                  frozen and reloaded from SplatPose's weights, so it is not saved)
+    last.pt       head + optimizer + iteration + RNG state, to resume after a disconnection
+    log.csv       train loss and validation metrics, one row per validation
+    val_preview.png   a few validation samples with the predicted map, to eyeball at the end
 
-Usage (once implemented):
+The best checkpoint is picked on the SYNTHETIC validation split, never on the MAD test set.
+The loop counts iterations, not epochs: every run does the same number of steps whatever the
+dataset size, so the scaling curve measures the amount of data, not the training time.
+
+Usage:
 
     python -m src.detector.train --class 02Unicorn --variant two --data synthetic
+    python -m src.detector.train --class 02Unicorn --variant single --data mock --iters 500
 """
 
 from __future__ import annotations
 
+import argparse
+import csv
+import json
+import time
 from pathlib import Path
 
-from .common import RunConfig
+import numpy as np
+import torch
+from torch.utils.data import DataLoader
+
+from ..metrics import compute_image_auroc, compute_pixel_auroc
+from .common import CHECKPOINTS_DIR, DEVICE, RunConfig, denormalize, save_config, set_seed
+from .data import TripletDataset
+from .losses import anomaly_maps, detector_loss, image_score
+from .mock import MockDataset
+from .model import Detector
+
+VAL_EVERY = 250          # iterations between two validations (and two saves of last.pt)
+MOCK_TRAIN_SIZE = 2000   # mock "epoch" length: mocks are generated on the fly, any size works
+MOCK_VAL_SIZE = 200
+LOG_FIELDS = ["iter", "train_loss", "val_loss", "image_auroc", "pixel_auroc", "val_score", "minutes"]
 
 
-def train(cfg: RunConfig) -> Path:
-    """Trains the variant described by `cfg` and returns the folder of the best checkpoint."""
-    raise NotImplementedError("step 6")
+# --------------------------------------------------------------------------- data
+
+def build_datasets(cfg: RunConfig, data_root: Path | str | None = None):
+    """Train and validation sets for cfg.data: "mock" (MAD-Sim training images with 2D
+    defects) or "synthetic" (Angelo's triplets). data_root overrides the Drive folder."""
+    if cfg.data == "mock":
+        if cfg.types or cfg.max_samples:
+            raise ValueError("types and max_samples only apply to synthetic data")
+        kw = {} if data_root is None else {"root": data_root}
+        return (MockDataset(cfg.classname, n=MOCK_TRAIN_SIZE, **kw),
+                MockDataset(cfg.classname, n=MOCK_VAL_SIZE, fixed=True, seed=cfg.seed + 1, **kw))
+    if cfg.data == "synthetic":
+        kw = {"types": cfg.types, "seed": cfg.seed} | ({} if data_root is None else {"root": data_root})
+        return (TripletDataset(cfg.classname, "train", max_samples=cfg.max_samples, **kw),
+                TripletDataset(cfg.classname, "val", **kw))
+    raise ValueError(f"unknown data {cfg.data!r}: use 'mock' or 'synthetic'")
+
+
+def forever(loader: DataLoader):
+    """Cycles over the loader without end: the loop stops on the iteration count."""
+    while True:
+        yield from loader
+
+
+def random_hflip(image, ref, mask):
+    """Flips half of the batch horizontally, the same way for image, reference and mask."""
+    flip = (torch.rand(image.shape[0], device=image.device) < 0.5)[:, None, None, None]
+    return [torch.where(flip, t.flip(-1), t) for t in (image, ref, mask)]
+
+
+# --------------------------------------------------------------------------- validation
+
+@torch.no_grad()
+def validate(model: Detector, loader: DataLoader) -> dict:
+    """Loss, image AUROC and pixel AUROC on the validation set, with the same maps and score
+    used on the test set (losses.anomaly_maps / image_score) and Germana's metrics."""
+    model.eval()
+    loss_sum, n, maps, masks, labels = 0.0, 0, [], [], []
+    for b in loader:
+        logits = model(b["image"].to(DEVICE), b["ref"].to(DEVICE))
+        mask = b["mask"].to(DEVICE)
+        loss_sum += detector_loss(logits, mask).item() * len(mask)
+        n += len(mask)
+        maps.append(anomaly_maps(logits))
+        masks.append(b["mask"][:, 0].numpy())
+        labels += [t != "good" for t in b["type"]]
+    model.train()
+    maps, masks = np.concatenate(maps), np.concatenate(masks)
+    image_auroc = compute_image_auroc(np.array([image_score(m) for m in maps]), np.array(labels))
+    pixel_auroc = compute_pixel_auroc(maps, masks)
+    # image AUROC alone reaches 1.0 early and then cannot tell checkpoints apart
+    return {"val_loss": loss_sum / n, "image_auroc": image_auroc, "pixel_auroc": pixel_auroc,
+            "val_score": float(np.nanmean([image_auroc, pixel_auroc]))}
+
+
+# --------------------------------------------------------------------------- checkpoints
+
+def _save(obj, path: Path) -> None:
+    """Writes to a temporary file, then renames: a disconnection mid-write cannot leave a
+    broken checkpoint behind."""
+    tmp = path.with_suffix(".tmp")
+    torch.save(obj, tmp)
+    tmp.replace(path)
+
+
+def _append_log(path: Path, row: dict) -> None:
+    new = not path.exists()
+    with open(path, "a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=LOG_FIELDS)
+        if new:
+            writer.writeheader()
+        writer.writerow({k: (f"{v:.5f}" if isinstance(v, float) else v) for k, v in row.items()})
+
+
+def load_trained(run_dir: Path | str, which: str = "best.pt") -> Detector:
+    """Rebuilds a trained detector from its run folder (config.json + head weights), in eval."""
+    run_dir = Path(run_dir)
+    cfg = json.loads((run_dir / "config.json").read_text())
+    model = Detector(two_stream=cfg["variant"] == "two").to(DEVICE)
+    state = torch.load(run_dir / which, map_location=DEVICE)
+    model.head.load_state_dict(state["head"] if "head" in state else state)
+    return model.eval()
+
+
+# --------------------------------------------------------------------------- training
+
+def train(cfg: RunConfig, out_root: Path | str = CHECKPOINTS_DIR,
+          data_root: Path | str | None = None, num_workers: int = 2) -> Path:
+    """Trains the variant described by `cfg` and returns its run folder. If the folder already
+    has a last.pt for the same config, training resumes from there."""
+    if cfg.variant not in ("single", "two"):
+        raise ValueError("variant must be 'single' or 'two'")
+    out_dir = Path(out_root) / cfg.run_name
+    last_path, best_path, log_path = out_dir / "last.pt", out_dir / "best.pt", out_dir / "log.csv"
+
+    set_seed(cfg.seed)
+    train_set, val_set = build_datasets(cfg, data_root)
+    loader_kw = {"batch_size": cfg.batch_size, "num_workers": num_workers,
+                 "pin_memory": DEVICE == "cuda", "persistent_workers": num_workers > 0}
+    train_loader = DataLoader(train_set, shuffle=True, drop_last=True, **loader_kw)
+    val_loader = DataLoader(val_set, shuffle=False, **loader_kw)
+
+    model = Detector(two_stream=cfg.variant == "two").to(DEVICE)
+    opt = torch.optim.Adam(model.head.parameters(), lr=cfg.lr)   # only the head is trained
+    start, best_key = 0, (-1.0, float("-inf"))
+
+    if last_path.exists():                                        # resume after a disconnection
+        saved = json.loads((out_dir / "config.json").read_text())
+        if saved["config_label"] != cfg.config_label:
+            raise ValueError(f"{out_dir} holds a different run ({saved['config_label']})")
+        state = torch.load(last_path, map_location=DEVICE, weights_only=False)
+        model.head.load_state_dict(state["head"])
+        opt.load_state_dict(state["opt"])
+        start, best_key = state["iter"], tuple(state["best_key"])
+        torch.set_rng_state(state["rng"])
+        print(f"resuming {cfg.run_name} from iteration {start}")
+    else:
+        save_config(cfg, out_dir)
+    if start >= cfg.iters:
+        print(f"{cfg.run_name} already finished")
+        return out_dir
+
+    print(f"{cfg.run_name}: {len(train_set)} train / {len(val_set)} val samples on {DEVICE}")
+    model.train()
+    batches, t0, running = forever(train_loader), time.time(), []
+    for it in range(start + 1, cfg.iters + 1):
+        b = next(batches)
+        image, ref, mask = random_hflip(b["image"].to(DEVICE), b["ref"].to(DEVICE), b["mask"].to(DEVICE))
+        loss = detector_loss(model(image, ref), mask)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        running.append(loss.item())
+
+        if it % VAL_EVERY == 0 or it == cfg.iters:
+            metrics = validate(model, val_loader)
+            row = {"iter": it, "train_loss": float(np.mean(running)), **metrics,
+                   "minutes": (time.time() - t0) / 60}
+            _append_log(log_path, row)
+            running = []
+            # best = highest val_score; on ties (easy data saturates AUROC at 1.0), lowest val loss
+            key = (round(metrics["val_score"], 4), -metrics["val_loss"])
+            improved = key > best_key
+            if improved:
+                best_key = key
+                _save({"head": model.head.state_dict(), "iter": it, **metrics}, best_path)
+            _save({"head": model.head.state_dict(), "opt": opt.state_dict(), "iter": it,
+                   "best_key": best_key, "rng": torch.get_rng_state()}, last_path)
+            print(f"[{it}/{cfg.iters}] train {row['train_loss']:.3f} | val loss {metrics['val_loss']:.3f} "
+                  f"img {metrics['image_auroc']:.3f} pix {metrics['pixel_auroc']:.3f}"
+                  f"{'  * best' if improved else ''}")
+
+    preview_predictions(load_trained(out_dir), val_set, path=out_dir / "val_preview.png")
+    return out_dir
+
+
+# --------------------------------------------------------------------------- visual check
+
+@torch.no_grad()
+def preview_predictions(model: Detector, dataset, n: int = 6, path: Path | str | None = None):
+    """Grid of n validation samples: reference, image, true mask, predicted map (smoothed,
+    as evaluated) with its image score. The maps should light up on the defects."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(n, 4, figsize=(8, 2 * n))
+    for row in range(n):
+        s = dataset[row * max(1, len(dataset) // n)]
+        logits = model(s["image"][None].to(DEVICE), s["ref"][None].to(DEVICE))
+        amap = anomaly_maps(logits)[0]
+        panels = [denormalize(s["ref"]), denormalize(s["image"]), s["mask"][0].numpy(), amap]
+        titles = ["reference", f"image ({s['type']})", "mask", f"map, score {image_score(amap):.2f}"]
+        for ax, im, title in zip(axes[row], panels, titles):
+            ax.imshow(im, cmap="gray" if im.ndim == 2 else None, vmin=0 if im.ndim == 2 else None,
+                      vmax=1 if im.ndim == 2 else None)
+            ax.set_title(title, fontsize=8)
+            ax.axis("off")
+    fig.tight_layout()
+    if path is not None:
+        fig.savefig(path, dpi=100)
+        plt.close(fig)
+    return fig
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Train one detector head (Part 3).")
+    p.add_argument("--class", dest="classname", required=True, help="MAD class, e.g. 02Unicorn")
+    p.add_argument("--variant", choices=["single", "two"], required=True)
+    p.add_argument("--data", choices=["mock", "synthetic"], default="synthetic")
+    p.add_argument("--types", nargs="+", default=None, help="e.g. Stains Burrs (default: all)")
+    p.add_argument("--max-samples", type=int, default=None)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--iters", type=int, default=RunConfig.iters)
+    p.add_argument("--lr", type=float, default=RunConfig.lr)
+    p.add_argument("--batch-size", type=int, default=RunConfig.batch_size)
+    p.add_argument("--out", default=str(CHECKPOINTS_DIR), help="checkpoints/detector folder")
+    p.add_argument("--data-root", default=None, help="override MAD-Sim / synthetic folder")
+    p.add_argument("--workers", type=int, default=2)
+    a = p.parse_args()
+    cfg = RunConfig(variant=a.variant, classname=a.classname, data=a.data, types=a.types,
+                    max_samples=a.max_samples, seed=a.seed, lr=a.lr, batch_size=a.batch_size,
+                    iters=a.iters)
+    print("run folder:", train(cfg, out_root=a.out, data_root=a.data_root, num_workers=a.workers))
+
+
+if __name__ == "__main__":
+    main()
