@@ -9,6 +9,11 @@ Each run saves to Drive, in checkpoints/detector/<run_name>/:
     log.csv       train loss and validation metrics, one row per validation
     val_preview.png   a few validation samples with the predicted map, to eyeball at the end
 
+On Colab, pass work_root="/content/runs": the run is then written to the local disk and the
+whole folder is copied to Drive after every validation (the same approach as Andrea's
+run_class.py). Writing straight to the Drive mount is fragile: a folder created there can
+vanish for a while, and a training step must never fail because of it.
+
 The best checkpoint is picked on the SYNTHETIC validation split, never on the MAD test set.
 The loop counts iterations, not epochs: every run does the same number of steps whatever the
 dataset size, so the scaling curve measures the amount of data, not the training time.
@@ -24,6 +29,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import shutil
 import time
 from pathlib import Path
 
@@ -118,6 +124,20 @@ def _append_log(path: Path, row: dict) -> None:
         writer.writerow({k: (f"{v:.5f}" if isinstance(v, float) else v) for k, v in row.items()})
 
 
+def sync_run(src: Path, dst: Path) -> None:
+    """Copies the files of a run folder from src to dst (local disk <-> Drive). A failure is
+    only a warning: the copy is retried at the next validation, the training goes on."""
+    if src.resolve() == dst.resolve() or not src.is_dir():
+        return
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in src.iterdir():
+            if f.is_file() and f.suffix != ".tmp":
+                shutil.copyfile(f, dst / f.name)
+    except OSError as e:
+        print(f"warning: could not copy {src} to {dst} ({e}); will retry")
+
+
 def load_trained(run_dir: Path | str, which: str = "best.pt") -> Detector:
     """Rebuilds a trained detector from its run folder (config.json + head weights), in eval."""
     run_dir = Path(run_dir)
@@ -131,13 +151,21 @@ def load_trained(run_dir: Path | str, which: str = "best.pt") -> Detector:
 # --------------------------------------------------------------------------- training
 
 def train(cfg: RunConfig, out_root: Path | str = CHECKPOINTS_DIR,
-          data_root: Path | str | None = None, num_workers: int = 2) -> Path:
-    """Trains the variant described by `cfg` and returns its run folder. If the folder already
-    has a last.pt for the same config, training resumes from there."""
+          data_root: Path | str | None = None, num_workers: int = 2,
+          work_root: Path | str | None = None) -> Path:
+    """Trains the variant described by `cfg` and returns its run folder (under out_root).
+    If the folder already has a last.pt for the same config, training resumes from there.
+
+    work_root: where the files are written during training (e.g. "/content/runs" on Colab);
+    the folder is copied to out_root after every validation. None = write to out_root.
+    """
     if cfg.variant not in ("single", "two"):
         raise ValueError("variant must be 'single' or 'two'")
     out_dir = Path(out_root) / cfg.run_name
-    last_path, best_path, log_path = out_dir / "last.pt", out_dir / "best.pt", out_dir / "log.csv"
+    work_dir = out_dir if work_root is None else Path(work_root) / cfg.run_name
+    if not (work_dir / "last.pt").exists():
+        sync_run(out_dir, work_dir)            # resuming in a new Colab session: fetch from Drive
+    last_path, best_path, log_path = work_dir / "last.pt", work_dir / "best.pt", work_dir / "log.csv"
 
     set_seed(cfg.seed)
     train_set, val_set = build_datasets(cfg, data_root)
@@ -151,9 +179,9 @@ def train(cfg: RunConfig, out_root: Path | str = CHECKPOINTS_DIR,
     start, best_key = 0, (-1.0, float("-inf"))
 
     if last_path.exists():                                        # resume after a disconnection
-        saved = json.loads((out_dir / "config.json").read_text())
+        saved = json.loads((work_dir / "config.json").read_text())
         if saved["config_label"] != cfg.config_label:
-            raise ValueError(f"{out_dir} holds a different run ({saved['config_label']})")
+            raise ValueError(f"{work_dir} holds a different run ({saved['config_label']})")
         state = torch.load(last_path, map_location=DEVICE, weights_only=False)
         model.head.load_state_dict(state["head"])
         opt.load_state_dict(state["opt"])
@@ -161,9 +189,10 @@ def train(cfg: RunConfig, out_root: Path | str = CHECKPOINTS_DIR,
         torch.set_rng_state(state["rng"])
         print(f"resuming {cfg.run_name} from iteration {start}")
     else:
-        save_config(cfg, out_dir)
+        save_config(cfg, work_dir)
     if start >= cfg.iters:
         print(f"{cfg.run_name} already finished")
+        sync_run(work_dir, out_dir)            # in case the last copy to Drive had failed
         return out_dir
 
     print(f"{cfg.run_name}: {len(train_set)} train / {len(val_set)} val samples on {DEVICE}")
@@ -192,11 +221,13 @@ def train(cfg: RunConfig, out_root: Path | str = CHECKPOINTS_DIR,
                 _save({"head": model.head.state_dict(), "iter": it, **metrics}, best_path)
             _save({"head": model.head.state_dict(), "opt": opt.state_dict(), "iter": it,
                    "best_key": best_key, "rng": torch.get_rng_state()}, last_path)
+            sync_run(work_dir, out_dir)
             print(f"[{it}/{cfg.iters}] train {row['train_loss']:.3f} | val loss {metrics['val_loss']:.3f} "
                   f"img {metrics['image_auroc']:.3f} pix {metrics['pixel_auroc']:.3f}"
                   f"{'  * best' if improved else ''}")
 
-    preview_predictions(load_trained(out_dir), val_set, path=out_dir / "val_preview.png")
+    preview_predictions(load_trained(work_dir), val_set, path=work_dir / "val_preview.png")
+    sync_run(work_dir, out_dir)
     return out_dir
 
 
@@ -241,11 +272,13 @@ def main() -> None:
     p.add_argument("--out", default=str(CHECKPOINTS_DIR), help="checkpoints/detector folder")
     p.add_argument("--data-root", default=None, help="override MAD-Sim / synthetic folder")
     p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--work-root", default=None, help="local folder to train in, e.g. /content/runs")
     a = p.parse_args()
     cfg = RunConfig(variant=a.variant, classname=a.classname, data=a.data, types=a.types,
                     max_samples=a.max_samples, seed=a.seed, lr=a.lr, batch_size=a.batch_size,
                     iters=a.iters)
-    print("run folder:", train(cfg, out_root=a.out, data_root=a.data_root, num_workers=a.workers))
+    print("run folder:", train(cfg, out_root=a.out, data_root=a.data_root, num_workers=a.workers,
+                               work_root=a.work_root))
 
 
 if __name__ == "__main__":
