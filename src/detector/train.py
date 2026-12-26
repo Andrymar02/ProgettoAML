@@ -186,7 +186,7 @@ def train(cfg: RunConfig, out_root: Path | str = CHECKPOINTS_DIR,
         model.head.load_state_dict(state["head"])
         opt.load_state_dict(state["opt"])
         start, best_key = state["iter"], tuple(state["best_key"])
-        torch.set_rng_state(state["rng"])
+        torch.set_rng_state(state["rng"].cpu())   # map_location moved it to the GPU; it must be on CPU
         print(f"resuming {cfg.run_name} from iteration {start}")
     else:
         save_config(cfg, work_dir)
