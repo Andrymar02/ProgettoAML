@@ -27,7 +27,7 @@ corrente (dettagliate in `docs/divisione_lavoro.md`, sezione "Piano per fasi").
 | Persona | Filone principale | Secondario | Produce (contratto dati) | Consuma (da altri) |
 |---|---|---|---|---|
 | Andrea | Parte 1: riproduzione SplatPose, ablation, export pose/render/mappe | Estensione 2 lato fisso (DINOv2); supporto debug su Estensione 1 | `splats/`, `poses/`, `renders/`, `anomaly_maps/` | — |
-| Angelo | Parte 2: editing della splat, generatore dataset sintetico | Variante di realismo (composizione su immagini reali) | `synthetic/<classe>/<edit_id>/{image,ref,mask}/` | `splats/` (Andrea) |
+| Angelo | Parte 2: editing della splat, generatore dataset sintetico | Variante di realismo (composizione su immagini reali) | `synthetic/<classe>/<edit_id>/{image,clean,ref,mask}/` (`ref` a posa perturbata) | `splats/` (Andrea) |
 | Francesco | Parte 3: detector single/two-stream, training, 4 analisi | Estensione 2 lato teste (DINOv2) | `checkpoints/detector/<variante>/` | `synthetic/` (Angelo); `poses/`, `renders/`, `anomaly_maps/` (Andrea) |
 | Germana | `src/metrics.py` (usato da tutti); Estensione 1 (splat senza pose, COLMAP/VGGT) | Regia del report, Related Work, figure, revisione finale | `src/metrics.py`, tabella Estensione 1 | `results/metrics.csv` di tutti |
 
