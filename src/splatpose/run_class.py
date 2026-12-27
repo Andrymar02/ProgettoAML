@@ -95,6 +95,28 @@ def backup_loop(stop_event: threading.Event, result_dir: Path, backup_dir: Path 
     sync_result_dir(result_dir, backup_dir)  # one last sync right before we stop
 
 
+def restore_from_backup(result_dir: Path, backup_dir: Path | None) -> None:
+    """Copies a previous backup (e.g. from Drive) into result_dir, if result_dir doesn't
+    already have a trained splat on this (fresh) VM.
+
+    Used with --skip-training to resume after a GPU quota cutoff without re-training:
+    a new Colab VM has an empty local disk, so the splat has to come back from Drive
+    before train_and_render.py's "-train 0" can find it and skip straight to pose
+    estimation.
+    """
+    if backup_dir is None:
+        return
+    if (result_dir / "point_cloud").exists():
+        return  # already have a local splat (e.g. same VM as training), nothing to do
+    if not backup_dir.exists():
+        print(f"[run_class] WARNING: --skip-training given but nothing found at {backup_dir} "
+              "to restore - train_and_render.py will likely fail to find a saved model.")
+        return
+    print(f"[run_class] restoring splat from {backup_dir} to {result_dir}")
+    result_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(backup_dir, result_dir, dirs_exist_ok=True)
+
+
 def run_splatpose(
     classname: str,
     gauss_iters: int,
@@ -103,6 +125,7 @@ def run_splatpose(
     prefix: str,
     data_path: str,
     backup_dir: Path | None,
+    skip_training: bool = False,
 ) -> tuple[str, float, float, float, float, int | None]:
     """Runs train_and_render.py for one class, returns (stdout, wall_seconds, image_auroc,
     pixel_auroc, aupro, peak_mem_mib). AUROC/aupro are NaN if we couldn't parse them.
@@ -123,11 +146,18 @@ def run_splatpose(
         "-p", prefix,
         "-wandb", "0",  # we don't use wandb, we log to metrics.csv ourselves
     ]
+    if skip_training:
+        # "-train 0": official script looks for an already-saved model instead of
+        # training from scratch. Only useful once the splat already exists somewhere
+        # (locally, or restored from backup_dir below) at the exact iteration it expects.
+        cmd += ["-train", "0"]
     print(f"[run_class] launching: {' '.join(cmd)} (cwd={SPLATPOSE_DIR})")
 
     # train_and_render.py builds this exact path itself (see its result_dir), we need to
     # know it too so we can keep copying it to Drive while the run is still going.
     result_dir = SPLATPOSE_DIR / data_path / f"results_{prefix}_{seed}" / classname
+    if skip_training:
+        restore_from_backup(result_dir, backup_dir)
     if backup_dir is not None:
         print(f"[run_class] backing up {result_dir} to {backup_dir} every 60s")
 
@@ -211,6 +241,11 @@ def main() -> None:
     parser.add_argument("--no-backup", action="store_true",
                          help="disable the periodic Drive backup entirely (not recommended on Colab: "
                               "a GPU quota cutoff mid-run loses everything without it)")
+    parser.add_argument("--skip-training", action="store_true",
+                         help="skip 3DGS training and reuse an already-trained splat (restored from "
+                              "--backup-dir/Drive if not already on this VM), then go straight to pose "
+                              "estimation + detection. Use this to resume after a GPU quota cutoff that "
+                              "happened after training had already finished.")
     args = parser.parse_args()
 
     if args.no_backup:
@@ -233,6 +268,7 @@ def main() -> None:
         prefix=prefix,
         data_path=args.data_path,
         backup_dir=backup_dir,
+        skip_training=args.skip_training,
     )
 
     print("\n--- run_class.py summary (note these down for the report, not part of metrics.csv) ---")
