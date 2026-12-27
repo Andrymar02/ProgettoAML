@@ -45,7 +45,7 @@ Tre regole:
 | Pose di test stimate | Andrea | Francesco, Germana | `poses/<classe>/default/test_poses.pt` | dict `{id_img: matrice 4×4 c2w}` |
 | Riferimenti renderizzati al test | Andrea | Francesco | `renders/<classe>/default/<id_img>.png` | PNG, stessa risoluzione del test |
 | Mappe SplatPose | Andrea | Francesco, Germana | `anomaly_maps/<classe>/default/<id_img>.npy` | float32 H×W + `scores.csv` (colonne `id_img,score`) |
-| Dataset sintetico | Angelo | Francesco | `synthetic/<classe>/<edit_id>/{image,ref,mask}/<vista>.png` + `meta.json` | PNG; maschera binaria 0/255; `meta.json` con `"type"` |
+| Dataset sintetico | Angelo | Francesco | `synthetic/<classe>/<edit_id>/{image,clean,ref,mask}/<vista>.png` + `meta.json` | PNG; maschera binaria 0/255; `ref` a posa perturbata; `meta.json` con `"type"` e `"ref_perturbation"` |
 | Modulo metriche | Germana | tutti | `src/metrics.py` | `evaluate(maps, scores, gt_masks, labels) -> dict` |
 | Checkpoint detector | Francesco | report | `checkpoints/detector/<classe>_<config>/` | pesi + `config.json` |
 | Risultati | tutti | Germana (report) | `results/metrics.csv` | una riga per esperimento |
@@ -54,17 +54,56 @@ Tre regole:
 
 Valgono per tutti i file del contratto. Proposte da Francesco il 24/12: Andrea (punti 3-4) e
 Angelo (punto 2) segnalino subito se qualcosa non va per il loro codice, prima di scriverlo.
+Il punto 2 è stato aggiornato il 26/12 (cartella `clean/` e `ref` a posa perturbata, dopo il Q&A
+con il TA).
 
 1. **`<classe>`**: il codice della cartella MAD-Sim, es. `02Unicorn`, `03Mallard`, `07Owl`,
    `16Cat` (lo stesso di `run_class.py --class`).
 2. **Tipi di difetto**: esattamente i nomi delle cartelle di test di MAD, `Stains`, `Missing`,
    `Burrs` (più `good` per le immagini normali), ovunque: mock, dataset sintetico, analisi.
-   - `meta.json` di ogni edit ha il campo obbligatorio `"type"` con uno di questi tre valori,
-     es. `{"type": "Stains", ...}`; gli altri campi sono liberi.
+   - `meta.json` di ogni edit ha due campi obbligatori: `"type"`, con uno di questi tre valori, e
+     `"ref_perturbation"` (vedi sotto). Gli altri campi sono liberi. Esempio:
+     `{"type": "Stains", "ref_perturbation": {"0": {"rot_deg": 1.3, "trans_frac": 0.011}, "1": {...}}}`.
    - `<edit_id>`: nome di cartella libero, unico nella classe.
-   - Una vista è un file `<vista>.png` con lo **stesso nome** in `image/`, `ref/` e `mask/`, e le
-     tre immagini hanno la stessa risoluzione. `ref` è il render pulito alla stessa posa;
-     `mask` è a un canale, 0/255.
+   - Una vista è un file `<vista>.png` con lo **stesso nome** in `image/`, `clean/`, `ref/` e
+     `mask/`; le quattro immagini hanno la stessa risoluzione. Per una vista con posa di camera
+     `P` (matrice c2w):
+
+     | Cartella | Contenuto | Posa | Splat |
+     |---|---|---|---|
+     | `image/` | render con il difetto | `P` | splat editata |
+     | `mask/` | maschera del difetto, un canale, 0/255, allineata pixel per pixel a `image` | `P` | — |
+     | `clean/` | render senza il difetto: differisce da `image` solo dentro la maschera | `P` | la stessa splat, prima dell'edit |
+     | `ref/` | riferimento per il detector two-stream | `P'` (perturbata) | `splats/<classe>/default` (Andrea) |
+
+   - **Perché `ref` è a una posa perturbata.** Al test SplatPose renderizza il riferimento alla
+     posa *stimata*, che ha un piccolo errore: immagine e riferimento non sono mai allineati
+     perfettamente. Se nel training fossero allineati, la testa two-stream imparerebbe che
+     "qualsiasi differenza = difetto" e al test darebbe falsi allarmi su ogni disallineamento.
+     Il TA lo ha chiesto esplicitamente nel Q&A: gli errori di allineamento vanno simulati nel
+     training, per esempio perturbando le pose. `ref` quindi **non** è allineato pixel per pixel a
+     `image`, ed è voluto; `clean` invece lo è, e serve a Francesco per i campioni normali
+     (`clean` come immagine, `ref` come riferimento, maschera vuota).
+   - **Come si ottiene `P'` da `P`**, una volta per vista:
+     - rotazione della camera attorno a un asse con direzione casuale (uniforme sulla sfera), di
+       un angolo uniforme in [0°, 2°], applicata nel frame della camera: `R' = R · ΔR`;
+     - traslazione del centro della camera di un vettore con direzione casuale e lunghezza
+       uniforme in [0, 0,02·d], dove d è la distanza tra il centro della camera e il centro
+       dell'oggetto;
+     - estrazione con un generatore a seed fisso, indipendente per edit e per vista, così il
+       dataset si rigenera identico;
+     - i due valori estratti vanno in `meta.json`, in `"ref_perturbation"`, con la vista come
+       chiave: `rot_deg` (gradi) e `trans_frac` (lunghezza della traslazione / d).
+   - I limiti 2° e 0,02·d sono fissati a priori e **non** si tarano sul test MAD (vincolo del
+     progetto). Si cambiano solo d'accordo con Francesco, e non dopo la v2: la Tabella 2 deve
+     usare un solo dataset.
+   - Vale già dalla v1 (30 dic). Se per la v1 la perturbazione non è pronta, Angelo consegna
+     `ref` = render della splat di default alla posa `P`, con `rot_deg = 0` e `trans_frac = 0`
+     in `meta.json`. In quel caso, e solo in quello, Francesco applica al `ref` il jitter 2D del
+     suo dataloader (`src/detector/augment.py`) come sostituto.
+   - Se Angelo genera i difetti con una splat più fine (il TA lo permette), `image` e `clean`
+     vengono da quella splat, `ref` sempre dalla splat di default: è quella che SplatPose
+     renderizza al test.
 3. **`<id_img>`, id di un'immagine di test**: `<tipo>_<nome>`, es. `Burrs_0`, `good_12`. Serve
    perché MAD-Sim ripete i nomi dei file tra le cartelle (`test/Burrs/0.png`, `test/good/0.png`,
    ...). È la stessa chiave in `renders/` (`Burrs_0.png`), `anomaly_maps/` (`Burrs_0.npy`),
@@ -115,7 +154,8 @@ I tre che usano Claude prendono i filoni con più codice nuovo e più debugging.
 - Selezione di Gaussiani di superficie: filtri su opacità e visibilità, kNN attorno a un seed, stima della normale.
 - Operazioni `stain()`, `missing()`, `burr()` con parametri randomizzati. Lo `stain()` viene per primo, perché è anche il piano B di Francesco.
 - Rendering delle maschere: Gaussiani editati in bianco, il resto in nero; per missing, render dei Gaussiani rimossi prima dell'edit.
-- Generatore del dataset: N edit × K viste, ciascuno con immagine, riferimento, maschera e `meta.json`.
+- Generatore del dataset: N edit × K viste, ciascuno con `image`, `clean`, `ref`, `mask` e `meta.json` (formato esatto in **Convenzioni sui nomi**, punto 2).
+- Riferimento a posa perturbata: `ref` è il render della splat di default a una posa `P'` ottenuta da `P` con una rotazione casuale fino a 2° e una traslazione fino al 2% della distanza camera-oggetto, per simulare l'errore di posa di SplatPose al test. La perturbazione di ogni vista va salvata in `meta.json`.
 - Consegna v1 (**entro il 30 dic**): 1 classe, tutti e 3 i tipi, almeno 500 campioni.
 - Consegna v2 (**entro il 3 gen**): 4 classi, **2k campioni per classe**.
 - Analisi qualitativa, che la traccia chiede approfondita: griglie per tipo, cosa convince e cosa no, confronto visivo con gli esempi delle figure del paper PAD.
@@ -127,7 +167,7 @@ I tre che usano Claude prendono i filoni con più codice nuovo e più debugging.
 - Subito, senza aspettare nessuno: dati mock generati dalle immagini di training (difetti 2D stile CutPaste/DRAEM: patch incollate, macchie di colore, buchi), con riferimento = immagine originale. Servono a sviluppare training e valutazione.
 - Estrattore di feature EfficientNet-B4 congelato (stessi layer di SplatPose).
 - Testa single-stream e testa two-stream (immagine, riferimento, differenza); loss focal + Dice.
-- Augmentation di posa per il two-stream: riferimento renderizzato con una piccola perturbazione di posa.
+- Disallineamento del riferimento per il two-stream: sui sintetici arriva già dal dataset di Angelo (`ref` a posa perturbata, vedi **Convenzioni sui nomi**, punto 2); i campioni normali sono `clean` + `ref`. Il jitter 2D di `src/detector/augment.py` si usa sui mock e, sui sintetici, solo se `meta.json` riporta `rot_deg = trans_frac = 0`.
 - Script di valutazione sul test MAD-Sim con le pose e i riferimenti di Andrea; Tabella 2.
 - Le 4 analisi: per tipo di difetto, tipi non visti (leave-one-type-out), scaling (100 → 500 → 2k), cross-object 4×4 (4 training, 16 valutazioni).
 - Analisi dei falsi positivi (qualitativa, sulle mappe già calcolate): risponde direttamente alla domanda della traccia sui "falsi allarmi".
@@ -154,7 +194,7 @@ Le fasi comprimono le 6 settimane del piano originale. In ogni fase tutti e quat
 | Fase | Andrea | Angelo | Francesco | Germana |
 |---|---|---|---|---|
 | **0 — Avvio** (23-24 dic) | Riunione contratto dati; repo + Drive + notebook di setup; **account Colab di backup** | Riunione; lettura 3DGS (struttura dei tensori); lancio della splat propria su 1 classe; **account Colab di backup** | Riunione; lettura DRAEM/PatchCore; inizio dati mock 2D e dataloader; **account Colab di backup** | Riunione; template del report; inizio `metrics.py`; **account Colab di backup** |
-| **1 — Pipeline base** (25-30 dic) | SplatPose su 1 classe; splat default delle 4 classi su Drive con checkpoint 7k/15k/30k (**28 dic**); avvio di pose/riferimenti/mappe | Caricamento tensori e rendering; selezione superficie; stain → missing → burr + maschere; **dataset v1 (30 dic)** | Backbone congelato; teste single e two-stream addestrate su mock; script di valutazione | `metrics.py` verificato (**27 dic**); scelta VGGT/COLMAP su 1 classe (**28 dic**); Related Work |
+| **1 — Pipeline base** (25-30 dic) | SplatPose su 1 classe; splat default delle 4 classi su Drive con checkpoint 7k/15k/30k (**28 dic**); avvio di pose/riferimenti/mappe | Caricamento tensori e rendering; selezione superficie; stain → missing → burr + maschere; **dataset v1 (30 dic)** con `clean/` e `ref` a posa perturbata | Backbone congelato; teste single e two-stream addestrate su mock; script di valutazione | `metrics.py` verificato (**27 dic**); scelta VGGT/COLMAP su 1 classe (**28 dic**); Related Work |
 | **2 — Risultati core** (31 dic - 6 gen) | Pose/riferimenti/mappe 4 classi (**2 gen**); Tabella 1 alta; ablation refinement → iterazioni → viste | **Dataset v2 (3 gen)**; prime griglie qualitative; bozza del Metodo editing | Training su v1 → v2; Tabella 2; analisi per tipo, tipi non visti, scaling, cross-object | Pose stimate 4 classi + errore di posa (con Andrea); splat con pose stimate; detection; Tabella Estensione 1 |
 | **Checkpoint di taglio — 6 gen** | **Tabella 1, Tabella 2 e Tabella Estensione 1 congelate.** Se non lo sono, si salta l'Estensione 2 e gli altri opzionali, e la Fase 3 va tutta su completamento e scrittura. | | | |
 | **3 — Analisi e scrittura** (7-12 gen) | Figure qualitative Parte 1; *Estensione 2 lato fisso se il checkpoint è passato*; sezioni del report | Analisi qualitativa approfondita; *variante di realismo se avanza tempo*; sezioni del report | Chiusura delle 4 analisi; falsi positivi; *Estensione 2 lato teste / fusione se il checkpoint è passato*; sezioni del report | Script tabelle da CSV; integrazione del report; Intro e Conclusioni. **Bozze di tutti entro il 10 gen, testo congelato il 12 gen** |
