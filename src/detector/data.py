@@ -111,9 +111,16 @@ def _read(path: Path) -> np.ndarray:
 
 def train_photo(mad_root: Path | str, classname: str, view: str) -> Path:
     """Real MAD-Sim training photo of a view. Angelo renders from the training cameras of
-    MAD-Sim's transforms.json, and his view names are the photo names: view "190" is
-    <class>/train/good/190.png."""
-    return Path(mad_root) / classname / "train" / "good" / f"{Path(view).stem}.png"
+    MAD-Sim's transforms.json, and his view names are the photo names: view "48" is
+    <class>/train/good/48.png. SplatPose's prepare_lego_ad.py (fix_mad_filenames) renames the
+    files in place with leading zeros, keeping the number (48.png -> 048.png), while
+    transforms.json keeps "48": after that script the photo is 048.png."""
+    folder = Path(mad_root) / classname / "train" / "good"
+    stem = Path(view).stem
+    padded = folder / f"{int(stem):03d}.png" if stem.isdigit() else None
+    if padded is not None and not (folder / f"{stem}.png").is_file() and padded.is_file():
+        return padded
+    return folder / f"{stem}.png"
 
 
 @lru_cache(maxsize=1)
