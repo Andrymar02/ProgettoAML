@@ -67,11 +67,11 @@ def is_inside(points: np.ndarray, centers: np.ndarray, radii: np.ndarray) -> np.
     return (distances < radii).any(axis=1)
 
 
-def surface_color(splat: Splat, point: np.ndarray) -> np.ndarray:
-    """Typical color around a point: median of its 20 closest visible Gaussians."""
+def surface_color(splat: Splat, point: np.ndarray, count: int = 20) -> np.ndarray:
+    """Typical color around a point: median of its closest visible Gaussians."""
     visible = np.where(splat.opacity > VISIBLE)[0]
     distances = np.linalg.norm(splat.xyz[visible] - point, axis=1)
-    closest = visible[distances.argsort()[:20]]
+    closest = visible[distances.argsort()[:count]]
     return np.median(splat.color[closest], axis=0).clip(0, 1)
 
 
@@ -184,7 +184,7 @@ def split_big(splat: Splat, rows: np.ndarray) -> Splat:
     pieces = []
     for i in rows[splat.opacity[rows] > VISIBLE]:               # the almost invisible ones are just dropped
         points, piece_scale = small_pieces(splat, i, size * PIECE, 0.3 * size * LIFT)
-        pieces.append((points, surface_color(splat, splat.xyz[i]), piece_scale, splat.rotation[i]))
+        pieces.append((points, surface_color(splat, splat.xyz[i], 100), piece_scale, splat.rotation[i]))
     keep = np.ones(len(splat.xyz), dtype=bool)
     keep[rows] = False
     kept = Splat(splat.xyz[keep], splat.color[keep], splat.opacity[keep], splat.scale[keep], splat.rotation[keep])
@@ -228,7 +228,7 @@ def missing(splat: Splat, rng: np.random.Generator) -> tuple[Splat, Splat, np.nd
 
 def spike(base: np.ndarray, tip: np.ndarray, thickness: float) -> tuple[np.ndarray, np.ndarray]:
     """A small spike: a row of round Gaussians from base to tip, thinner and thinner."""
-    along = np.linspace(0, 1, 25)[:, None]
+    along = np.linspace(0, 1, 60)[:, None]
     return base + along * (tip - base), np.repeat(thickness * (1 - 0.85 * along), 3, axis=1)
 
 
@@ -237,7 +237,7 @@ def burr(splat: Splat, rng: np.random.Generator) -> tuple[Splat, np.ndarray]:
     size = object_size(splat)
     point, looking = pick_start(splat, rng)
     radius = size * rng.uniform(0.015, 0.05)
-    length = size * rng.uniform(0.03, 0.06)
+    length = size * rng.uniform(0.05, 0.10)
     paint = surface_color(splat, point)
 
     # outward direction: the thin side of the flat Gaussians around the point
@@ -257,7 +257,7 @@ def burr(splat: Splat, rng: np.random.Generator) -> tuple[Splat, np.ndarray]:
         if base is None or np.linalg.norm(base - point) > 1.5 * radius:
             continue
         tip = base + length * rng.uniform(0.4, 1) * (outward + 0.4 * rng.normal(size=3))
-        xyz, scale = spike(base, tip, size * rng.uniform(0.003, 0.006))
+        xyz, scale = spike(base, tip, size * rng.uniform(0.005, 0.010))
         new.append((xyz, paint * rng.uniform(0.75, 1), scale, [1, 0, 0, 0]))     # some a bit darker
 
     edited = add_gaussians(splat, new)

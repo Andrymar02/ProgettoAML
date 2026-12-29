@@ -62,7 +62,7 @@ def make_defect(healthy: Splat, kind: str, rng: np.random.Generator) -> tuple[Sp
     and which Gaussians of the last one belong to the defect."""
     if kind == "Missing":
         before, edited, removed = missing(healthy, rng)
-        return before, edited, before, removed          # the mask needs the part still in place
+        return healthy, edited, before, removed         # the mask needs the part still in place
     edited, changed = stain(healthy, rng) if kind == "Stains" else burr(healthy, rng)
     return healthy, edited, edited, changed
 
