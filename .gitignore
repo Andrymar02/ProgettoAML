@@ -241,3 +241,6 @@ NOTE_PROBLEMI.md
 SCELTE_IMPLEMENTATIVE.md
 # Esempi di dati mock 2D salvati in locale (si generano al volo, mai nel repo)
 /mock*/
+
+# Notebook di prova personali (benchmark, controlli sul Drive): non fanno parte della consegna
+/notebooks/prove/
