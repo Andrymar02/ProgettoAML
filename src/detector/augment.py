@@ -9,6 +9,10 @@ set and gives exactly the false alarms we want to beat.
 
 Only the reference is perturbed: the image and its mask stay aligned, so the mask is still
 exact.
+
+composite() is the other half of the same problem: it moves Angelo's rendered defect onto the
+real MAD training photo of the same view, so the inspected image has MAD's style while the
+reference stays a render, as at test time.
 """
 
 from __future__ import annotations
@@ -62,3 +66,15 @@ def jitter_reference(img: np.ndarray, obj: np.ndarray, rng: np.random.Generator)
     if rng.random() < 0.5:                       # renders are often a bit softer than the photo
         out = cv2.GaussianBlur(out, (0, 0), rng.uniform(0.3, 0.9))
     return out
+
+
+def composite(real: np.ndarray, image: np.ndarray, clean: np.ndarray) -> np.ndarray:
+    """Moves a rendered defect onto the real training photo of the same view: real + (image - clean).
+
+    image and clean are renders of the edited and of the defect-free splat from the same camera,
+    so their difference is the defect alone and zero elsewhere. The splat was fitted to these
+    training photos, so it stays aligned with them and the defect lands in the right place.
+    The result has MAD's image style everywhere outside the defect, like the test images.
+    """
+    out = real.astype(np.int16) + image.astype(np.int16) - clean.astype(np.int16)
+    return np.clip(out, 0, 255).astype(np.uint8)

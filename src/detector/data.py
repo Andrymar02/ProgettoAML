@@ -2,7 +2,9 @@
 Datasets for Part 3 (step 3 of the guide).
 
 - TripletDataset reads Angelo's synthetic set in the data-contract format,
-  synthetic/<class>/<edit_id>/{image,ref,mask}/<view>.png + meta.json.
+  synthetic/<class>/<edit_id>/{image,clean,ref,mask}/<view>.png + meta.json. With
+  real_images=True the inspected image is the real MAD-Sim TRAINING photo of the same view
+  (with the defect moved onto it), never a test image.
 - MadTestDataset reads the MAD-Sim test set (same folder layout SplatPose's DefectDataset
   reads: <class>/test/{good,Stains,Missing,Burrs}, <class>/ground_truth/<type>/<name>_mask.png)
   with Andrea's rendered references. Ground-truth masks are only for the metrics: this
@@ -30,7 +32,7 @@ import torch
 from PIL import Image
 from torch.utils.data import Dataset
 
-from .augment import jitter_reference, object_mask
+from .augment import composite, jitter_reference, object_mask
 from .common import (DEFECT_TYPES, MAD_SIM_DIR, RENDERS_DIR, SPLATPOSE_INPUT_SIZE,
                      SYNTHETIC_DIR, to_tensor)
 
@@ -107,8 +109,15 @@ def _read(path: Path) -> np.ndarray:
     return load_mask_array(path) if path.parent.name == "mask" else load_rgb(path)
 
 
+def train_photo(mad_root: Path | str, classname: str, view: str) -> Path:
+    """Real MAD-Sim training photo of a view. Angelo renders from the training cameras of
+    MAD-Sim's transforms.json, and his view names are the photo names: view "190" is
+    <class>/train/good/190.png."""
+    return Path(mad_root) / classname / "train" / "good" / f"{Path(view).stem}.png"
+
+
 @lru_cache(maxsize=1)
-def _preload_class(class_dir: Path, stamp: tuple) -> dict[Path, np.ndarray]:
+def _preload_class(class_dir: Path, stamp: tuple, photos: tuple = ()) -> dict[Path, np.ndarray]:
     """Every image of a class, already at 224x224, as {path: array} (about 1 GB for 2k views).
 
     Decoding and shrinking the 800x800 PNGs is by far the slowest part of a training step, and
@@ -117,9 +126,11 @@ def _preload_class(class_dir: Path, stamp: tuple) -> dict[Path, np.ndarray]:
 
     The last class is kept in memory, so the runs of one class (single, two, per type, scaling)
     in the same process share it. `stamp` (edit names and meta.json times) is only a cache key:
-    if Angelo's set is regenerated, it is read again.
+    if Angelo's set is regenerated, it is read again. `photos`: the real training photos too,
+    for real_images=True.
     """
     paths = [p for sub in ("image", "clean", "ref", "mask") for p in class_dir.glob(f"*/{sub}/*.png")]
+    paths += list(photos)
     with ThreadPoolExecutor(max_workers=8) as pool:
         return dict(zip(paths, pool.map(_read, paths)))
 
@@ -160,11 +171,19 @@ class TripletDataset(Dataset):
         root: synthetic/ folder (default: the one on the shared Drive).
         preload: keep the whole class in RAM at 224x224 instead of reading the PNGs at every
             epoch. Same samples, much faster; the random parts (normals, jitter) stay random.
+        real_images: show the real MAD-Sim training photo of the view instead of the render.
+            A normal sample is the photo itself; a defective one is the photo with Angelo's
+            defect moved onto it (augment.composite). The reference stays Angelo's render, so
+            the pairs look like the test ones: MAD image against a 3DGS render. Allowed
+            because these are training photos (the TA accepted it, Q&A of 29/11 and 13/12);
+            test images are never read here.
+        mad_root: MAD-Sim folder with the training photos, for real_images.
     """
 
     def __init__(self, classname: str, split: str, types=None, max_samples=None,
                  p_normal: float = 0.25, val_frac: float = 0.15, jitter_ref: bool | None = None,
-                 seed: int = 0, root: Path | str = SYNTHETIC_DIR, preload: bool = False):
+                 seed: int = 0, root: Path | str = SYNTHETIC_DIR, preload: bool = False,
+                 real_images: bool = False, mad_root: Path | str = MAD_SIM_DIR):
         if split not in ("train", "val"):
             raise ValueError("split must be 'train' or 'val'")
         class_dir = Path(root) / classname
@@ -197,10 +216,19 @@ class TripletDataset(Dataset):
             raise ValueError(f"no samples left for {classname}/{split} with types={types}")
 
         self.split, self.p_normal, self.jitter_ref, self.seed = split, p_normal, jitter_ref, seed
+        self.photos: dict[str, Path] = {}
+        if real_images:
+            self.photos = {view: train_photo(mad_root, classname, view) for _, view, _, _ in self.items}
+            missing = [str(p) for p in self.photos.values() if not p.is_file()]
+            if missing:
+                raise FileNotFoundError(f"{len(missing)} training photos missing, e.g. {missing[:3]}")
         self.cache: dict[Path, np.ndarray] | None = None
         if preload:
             stamp = tuple((d.name, (d / "meta.json").stat().st_mtime_ns) for d in edits)
-            self.cache = _preload_class(class_dir, stamp)
+            # every view of the class, not only this split's, so train and val share the cache
+            photos = () if not real_images else tuple(sorted(
+                {train_photo(mad_root, classname, p.name) for p in class_dir.glob("*/image/*.png")}))
+            self.cache = _preload_class(class_dir, stamp, photos)
 
     def _load(self, path: Path) -> np.ndarray:
         return _read(path) if self.cache is None else self.cache[path]
@@ -228,12 +256,14 @@ class TripletDataset(Dataset):
     def __getitem__(self, i: int) -> dict:
         edit, view, dtype, unperturbed = self.items[i]
         ref = self._reference(self._load(edit / "ref" / view), unperturbed, i)
+        clean = self._load(edit / "clean" / view)
+        base = self._load(self.photos[view]) if self.photos else clean   # what a normal view looks like
         if self._is_normal(i):
-            # normal sample: the defect-free render at the same pose as the image, empty mask
-            return {"image": to_tensor(self._load(edit / "clean" / view)), "ref": to_tensor(ref),
-                    "mask": empty_mask(), "type": "good"}
+            # normal sample: the defect-free view at the same pose as the image, empty mask
+            return {"image": to_tensor(base), "ref": to_tensor(ref), "mask": empty_mask(), "type": "good"}
+        image = self._load(edit / "image" / view)
         return {
-            "image": to_tensor(self._load(edit / "image" / view)),
+            "image": to_tensor(composite(base, image, clean) if self.photos else image),
             "ref": to_tensor(ref),
             "mask": torch.from_numpy(self._load(edit / "mask" / view)).float()[None],
             "type": dtype,

@@ -105,11 +105,13 @@ class RunConfig:
 
     variant: str                      # "single" | "two"
     classname: str                    # training class, e.g. "02Unicorn"
-    data: str = "synthetic"           # "mock" | "synthetic"
+    data: str = "synthetic"           # "mock" | "synthetic" | "composite" (synthetic defects
+                                      # moved onto the real MAD training photos)
     types: list[str] | None = None    # keep only these defect types (None = all)
     max_samples: int | None = None    # cap on training samples, for the scaling curve
     seed: int = 0
     lr: float = 1e-3
+    lr_schedule: str = "cosine"       # "cosine" (from lr down to 0 at the last iteration) | "constant"
     batch_size: int = 8
     iters: int = 3000
     extra: dict = field(default_factory=dict)

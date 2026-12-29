@@ -19,11 +19,11 @@ Serve anche per l'Estensione 2 lato teste (stesse due teste con feature DINOv2).
 |---|---|---|
 | `common.py` | Percorsi Drive, classi, costanti prese da SplatPose, etichette `parte` per il CSV, `set_seed`, `RunConfig`, `save_config` | 1 ✓ |
 | `mock.py` | Difetti 2D (stain/hole/paste + 25% normali) generati al volo a 224×224 dalle immagini di training (`MockDataset`, `preview`); mai salvati né su Drive né nel repo | 2 ✓ |
-| `augment.py` | Disturbo del reference (`jitter_reference`: shift, rotazione, blur, colore) che imita un render a posa stimata, più `object_mask` | 3 ✓ |
-| `data.py` | `TripletDataset` (sintetici `{image,clean,ref,mask}`, split per `edit_id`, filtri `types`/`max_samples`, normali = `clean` + `ref`, jitter 2D solo sui `ref` non perturbati secondo `meta.json`) e `MadTestDataset` (solo valutazione, `ref` se ci sono i render) | 3 ✓ |
+| `augment.py` | Disturbo del reference (`jitter_reference`: shift, rotazione, blur, colore) che imita un render a posa stimata, più `object_mask`; `composite`: sposta il difetto renderizzato sulla foto reale di training della stessa vista (foto + (image − clean)) | 3 ✓ |
+| `data.py` | `TripletDataset` (sintetici `{image,clean,ref,mask}`, split per `edit_id`, filtri `types`/`max_samples`, normali = `clean` + `ref`, jitter 2D solo sui `ref` non perturbati secondo `meta.json`; con `real_images=True` l'immagine è la foto di **training** di MAD della stessa vista: i normali sono la foto, i difettosi la foto con il difetto sopra, il `ref` resta il render) e `MadTestDataset` (solo valutazione, `ref` se ci sono i render) | 3 ✓ |
 | `model.py` | `load_splatpose_backbone` (EfficientNet-B4 di SplatPose, congelato), `Head` (unica testa, cambia solo l'input), `Detector` (single/two-stream) | 4 ✓ |
 | `losses.py` | Focal (torchvision, α=0,75) + Dice; `anomaly_maps` (sigmoide + gaussiana σ=4 come SplatPose) e `image_score` (massimo della mappa) | 5 ✓ |
-| `train.py` | `train(cfg)`: allena solo la testa (Adam, loop a iterazioni, flip orizzontale), valida ogni 250 iterazioni sulla validazione sintetica, salva `config.json`, `best.pt` (media AUROC immagine/pixel), `last.pt` (ripresa dopo disconnessione), `log.csv`, `val_preview.png`; `load_trained(run_dir)`; CLI `python -m src.detector.train` | 6 ✓ |
+| `train.py` | `train(cfg)`: allena solo la testa (Adam con learning rate cosine fino a 0 all'ultima iterazione, loop a iterazioni, flip orizzontale; `data` = `mock`, `synthetic` o `composite`), valida ogni 250 iterazioni sulla validazione sintetica, salva `config.json`, `best.pt` (media AUROC immagine/pixel), `last.pt` (ripresa dopo disconnessione), `log.csv`, `val_preview.png`; `load_trained(run_dir)`; CLI `python -m src.detector.train` | 6 ✓ |
 | `evaluate.py` | `evaluate_checkpoint(run_dir, test_class)` e `evaluate_splatpose(test_class)`: stesse immagini, maschere 224×224 e `evaluate()` di `src/metrics.py` per entrambi, su tutto il test e per tipo; salva le mappe in `<run_dir>/maps_<classe>/`; righe in `metrics.csv` (`parte3_tabella2` / `_tipi` / `_scaling` / `_crossobject`) senza doppioni; CLI `python -m src.detector.evaluate` | 7 ✓ |
 
 Il notebook `notebooks/part3_detector.ipynb` importa questi moduli e lancia gli esperimenti; la
@@ -49,7 +49,9 @@ logica sta solo qui.
 - Righe di `results/metrics.csv` scritte come `run_class.py`: stesso ordine di colonne, data ISO.
   Colonna `parte`: `parte3_tabella2`, `parte3_tipi`, `parte3_scaling`, `parte3_crossobject`
   (Andrea usa `parte1_riproduzione`). Colonna `config`: la variante, es.
-  `two_stream_synthetic_all_full_s0` (`RunConfig.config_label`).
+  `two_stream_synthetic_all_full_s0` (`RunConfig.config_label`). Con le foto reali di
+  training: `two_stream_composite_all_full_s0` (da aggiungere alle etichette del contratto se
+  diventa il metodo principale).
 - Commenti e docstring nel codice in inglese, README in italiano.
 
 ## Eseguire in locale
