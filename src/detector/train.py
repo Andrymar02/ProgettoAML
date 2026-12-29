@@ -37,7 +37,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from ..metrics import compute_image_auroc, compute_pixel_auroc
+from ..metrics import compute_image_auroc
 from .common import CHECKPOINTS_DIR, DEVICE, RunConfig, denormalize, save_config, set_seed
 from .data import TripletDataset
 from .losses import anomaly_maps, detector_loss, image_score
@@ -82,10 +82,24 @@ def random_hflip(image, ref, mask):
 
 # --------------------------------------------------------------------------- validation
 
+def fast_pixel_auroc(maps: np.ndarray, masks: np.ndarray) -> float:
+    """Same value as metrics.compute_pixel_auroc, computed on DEVICE. AUROC is the probability
+    that a defect pixel scores higher than a normal one (ties count half), so sorting the normal
+    pixels once is enough. sklearn takes several seconds on the 15M validation pixels, at every
+    validation; the test set is still evaluated with src/metrics.py only."""
+    scores = torch.from_numpy(maps).to(DEVICE).flatten()
+    defect = torch.from_numpy(masks).to(DEVICE).flatten() > 0
+    pos, neg = scores[defect], scores[~defect].sort().values
+    if len(pos) == 0 or len(neg) == 0:
+        return float("nan")
+    below = torch.searchsorted(neg, pos) + torch.searchsorted(neg, pos, right=True)
+    return below.sum().item() / (2 * len(pos) * len(neg))
+
+
 @torch.no_grad()
 def validate(model: Detector, loader: DataLoader) -> dict:
     """Loss, image AUROC and pixel AUROC on the validation set, with the same maps and score
-    used on the test set (losses.anomaly_maps / image_score) and Germana's metrics."""
+    used on the test set (losses.anomaly_maps / image_score) and the same metrics."""
     model.eval()
     loss_sum, n, maps, masks, labels = 0.0, 0, [], [], []
     for b in loader:
@@ -99,7 +113,7 @@ def validate(model: Detector, loader: DataLoader) -> dict:
     model.train()
     maps, masks = np.concatenate(maps), np.concatenate(masks)
     image_auroc = compute_image_auroc(np.array([image_score(m) for m in maps]), np.array(labels))
-    pixel_auroc = compute_pixel_auroc(maps, masks)
+    pixel_auroc = fast_pixel_auroc(maps, masks)
     # image AUROC alone reaches 1.0 early and then cannot tell checkpoints apart
     return {"val_loss": loss_sum / n, "image_auroc": image_auroc, "pixel_auroc": pixel_auroc,
             "val_score": float(np.nanmean([image_auroc, pixel_auroc]))}
