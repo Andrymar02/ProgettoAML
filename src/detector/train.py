@@ -62,7 +62,7 @@ def build_datasets(cfg: RunConfig, data_root: Path | str | None = None):
         return (MockDataset(cfg.classname, n=MOCK_TRAIN_SIZE, **kw),
                 MockDataset(cfg.classname, n=MOCK_VAL_SIZE, fixed=True, seed=cfg.seed + 1, **kw))
     if cfg.data == "synthetic":
-        kw = {"types": cfg.types, "seed": cfg.seed} | ({} if data_root is None else {"root": data_root})
+        kw = {"types": cfg.types, "seed": cfg.seed, "preload": True} | ({} if data_root is None else {"root": data_root})
         return (TripletDataset(cfg.classname, "train", max_samples=cfg.max_samples, **kw),
                 TripletDataset(cfg.classname, "val", **kw))
     raise ValueError(f"unknown data {cfg.data!r}: use 'mock' or 'synthetic'")

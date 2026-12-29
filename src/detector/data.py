@@ -21,6 +21,8 @@ test set (Andrea's renders, maps, poses) are keyed by image_id: <type>_<name>, e
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -64,11 +66,15 @@ def load_rgb(path: Path) -> np.ndarray:
         return np.array(img.convert("RGB").resize((SIZE, SIZE), Image.BILINEAR))
 
 
-def load_mask(path: Path) -> torch.Tensor:
-    """Binary mask as float 1x224x224 in {0, 1}; nearest resize keeps it binary."""
+def load_mask_array(path: Path) -> np.ndarray:
+    """Binary mask as bool 224x224; nearest resize keeps it binary."""
     with Image.open(path) as img:
-        m = np.array(img.convert("L").resize((SIZE, SIZE), Image.NEAREST))
-    return torch.from_numpy(m > 127).float()[None]
+        return np.array(img.convert("L").resize((SIZE, SIZE), Image.NEAREST)) > 127
+
+
+def load_mask(path: Path) -> torch.Tensor:
+    """Binary mask as float 1x224x224 in {0, 1}."""
+    return torch.from_numpy(load_mask_array(path)).float()[None]
 
 
 def empty_mask() -> torch.Tensor:
@@ -94,6 +100,28 @@ def _ref_unperturbed(meta: dict, edit: Path, view: str) -> bool:
     except (KeyError, TypeError) as e:
         raise ValueError(f'{edit}/meta.json: missing "ref_perturbation" -> "{key}" -> '
                          '"rot_deg"/"trans_frac" (required by the data contract)') from e
+
+
+def _read(path: Path) -> np.ndarray:
+    """One file of the synthetic set at 224x224: bool for mask/, uint8 RGB for the others."""
+    return load_mask_array(path) if path.parent.name == "mask" else load_rgb(path)
+
+
+@lru_cache(maxsize=1)
+def _preload_class(class_dir: Path, stamp: tuple) -> dict[Path, np.ndarray]:
+    """Every image of a class, already at 224x224, as {path: array} (about 1 GB for 2k views).
+
+    Decoding and shrinking the 800x800 PNGs is by far the slowest part of a training step, and
+    it gives the same result at every epoch: here it happens once. Threads help because PIL
+    releases the GIL while decoding, and because Drive has a high latency per file.
+
+    The last class is kept in memory, so the runs of one class (single, two, per type, scaling)
+    in the same process share it. `stamp` (edit names and meta.json times) is only a cache key:
+    if Angelo's set is regenerated, it is read again.
+    """
+    paths = [p for sub in ("image", "clean", "ref", "mask") for p in class_dir.glob(f"*/{sub}/*.png")]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return dict(zip(paths, pool.map(_read, paths)))
 
 
 class TripletDataset(Dataset):
@@ -130,11 +158,13 @@ class TripletDataset(Dataset):
         seed: seed for the split, the subsampling, the validation normals and the
             validation jitter.
         root: synthetic/ folder (default: the one on the shared Drive).
+        preload: keep the whole class in RAM at 224x224 instead of reading the PNGs at every
+            epoch. Same samples, much faster; the random parts (normals, jitter) stay random.
     """
 
     def __init__(self, classname: str, split: str, types=None, max_samples=None,
                  p_normal: float = 0.25, val_frac: float = 0.15, jitter_ref: bool | None = None,
-                 seed: int = 0, root: Path | str = SYNTHETIC_DIR):
+                 seed: int = 0, root: Path | str = SYNTHETIC_DIR, preload: bool = False):
         if split not in ("train", "val"):
             raise ValueError("split must be 'train' or 'val'")
         class_dir = Path(root) / classname
@@ -167,6 +197,13 @@ class TripletDataset(Dataset):
             raise ValueError(f"no samples left for {classname}/{split} with types={types}")
 
         self.split, self.p_normal, self.jitter_ref, self.seed = split, p_normal, jitter_ref, seed
+        self.cache: dict[Path, np.ndarray] | None = None
+        if preload:
+            stamp = tuple((d.name, (d / "meta.json").stat().st_mtime_ns) for d in edits)
+            self.cache = _preload_class(class_dir, stamp)
+
+    def _load(self, path: Path) -> np.ndarray:
+        return _read(path) if self.cache is None else self.cache[path]
 
     def __len__(self) -> int:
         return len(self.items)
@@ -190,15 +227,15 @@ class TripletDataset(Dataset):
 
     def __getitem__(self, i: int) -> dict:
         edit, view, dtype, unperturbed = self.items[i]
-        ref = self._reference(load_rgb(edit / "ref" / view), unperturbed, i)
+        ref = self._reference(self._load(edit / "ref" / view), unperturbed, i)
         if self._is_normal(i):
             # normal sample: the defect-free render at the same pose as the image, empty mask
-            return {"image": to_tensor(load_rgb(edit / "clean" / view)), "ref": to_tensor(ref),
+            return {"image": to_tensor(self._load(edit / "clean" / view)), "ref": to_tensor(ref),
                     "mask": empty_mask(), "type": "good"}
         return {
-            "image": to_tensor(load_rgb(edit / "image" / view)),
+            "image": to_tensor(self._load(edit / "image" / view)),
             "ref": to_tensor(ref),
-            "mask": load_mask(edit / "mask" / view),
+            "mask": torch.from_numpy(self._load(edit / "mask" / view)).float()[None],
             "type": dtype,
         }
 
