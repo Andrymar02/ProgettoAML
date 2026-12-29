@@ -1,12 +1,17 @@
 """Synthetic defects made by editing the Gaussians of a splat."""
 
+from dataclasses import replace
+
 import numpy as np
+from scipy import ndimage
 
 from src.editing.splat import Splat, rotation_matrices
 
 VISIBLE = 0.5          # opacity above which we consider a Gaussian clearly visible
 PIECE = 0.005          # size of the small painted pieces, as a fraction of the object size
 LIFT = 0.006           # how far the pieces sit from the surface, same unit
+CUBE = 0.03            # side of the cubes used to see which parts are attached, same unit
+TOUCHING = np.ones((3, 3, 3))
 
 
 def first_hit(splat: Splat, origin: np.ndarray, direction: np.ndarray):
@@ -27,9 +32,9 @@ def first_hit(splat: Splat, origin: np.ndarray, direction: np.ndarray):
     return origin + np.where(solid, along, np.inf).min() * direction
 
 
-def pick_start(splat: Splat, rng: np.random.Generator) -> np.ndarray:
+def pick_start(splat: Splat, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
     """Pick a random point on the outer surface: look at the object from a random side
-    and take the first thing we see."""
+    and take the first thing we see. Returns the point and the direction we looked in."""
     points = splat.xyz[splat.opacity > VISIBLE]
     low, high = points.min(axis=0), points.max(axis=0)
     while True:
@@ -38,7 +43,7 @@ def pick_start(splat: Splat, rng: np.random.Generator) -> np.ndarray:
         target = rng.uniform(low, high)                          # random point in the object's box
         point = first_hit(splat, target - 10 * (high - low).max() * direction, direction)
         if point is not None:
-            return point
+            return point, direction
 
 
 def object_size(splat: Splat) -> float:
@@ -71,14 +76,18 @@ def surface_color(splat: Splat, point: np.ndarray) -> np.ndarray:
 
 
 def pick_color(splat: Splat, point: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Color of another part of the object, clearly different from the one under the stain."""
+    """Color of the stain: usually taken from another part of the object, sometimes random.
+
+    It is always clearly different from the color under the stain.
+    """
     under = surface_color(splat, point)
-    for _ in range(200):
-        color = surface_color(splat, pick_start(splat, rng))
-        if np.abs(color - under).max() > 0.25:
-            return color
-    while True:                                  # object with a single color: any other color
-        color = rng.uniform(0, 1, size=3)
+    tries = 200 if rng.random() < 0.75 else 0      # tries left with the colors of the object
+    while True:
+        if tries > 0:
+            color = surface_color(splat, pick_start(splat, rng)[0])
+            tries -= 1
+        else:
+            color = rng.uniform(0, 1, size=3)
         if np.abs(color - under).max() > 0.25:
             return color
 
@@ -104,10 +113,25 @@ def small_pieces(splat: Splat, i: int, piece: float, lift: float):
     return splat.xyz[i] + grid @ axes.T, np.minimum(scale, piece)
 
 
+def add_gaussians(splat: Splat, groups: list) -> Splat:
+    """Add new solid Gaussians. Each group is (positions, color, scale, rotation)."""
+    def column(old, k):
+        return np.vstack([old, *[np.broadcast_to(group[k], (len(group[0]), old.shape[1])) for group in groups]])
+
+    n_new = sum(len(group[0]) for group in groups)
+    return Splat(
+        xyz=column(splat.xyz, 0),
+        color=column(splat.color, 1),
+        opacity=np.append(splat.opacity, np.full(n_new, 0.95)),
+        scale=column(splat.scale, 2),
+        rotation=column(splat.rotation, 3),
+    )
+
+
 def stain(splat: Splat, rng: np.random.Generator) -> tuple[Splat, np.ndarray]:
     """Paint a random stain. Returns the edited splat and which Gaussians belong to the stain."""
     size = object_size(splat)
-    point = pick_start(splat, rng)
+    point, _ = pick_start(splat, rng)
     radius = size * rng.uniform(0.02, 0.05)
     centers, radii = random_spot(point, radius, rng)
     paint = pick_color(splat, point, rng)
@@ -123,20 +147,118 @@ def stain(splat: Splat, rng: np.random.Generator) -> tuple[Splat, np.ndarray]:
     # and lay small painted pieces on top of them, only inside the spot
     reach = np.linalg.norm(splat.xyz - point, axis=1) - 1.5 * largest
     big = np.where(~small & (splat.opacity > VISIBLE) & (reach < 1.5 * radius))[0]
-    new_xyz, new_scale, new_rotation = [], [], []
+    pieces = []
     for i in big:
         points, piece_scale = small_pieces(splat, i, size * PIECE, size * LIFT)
         points = points[is_inside(points, centers, radii)]
-        new_xyz.append(points)
-        new_scale.append(np.tile(piece_scale, (len(points), 1)))
-        new_rotation.append(np.tile(splat.rotation[i], (len(points), 1)))
+        pieces.append((points, paint, piece_scale, splat.rotation[i]))
 
-    n_new = sum(len(points) for points in new_xyz)
-    edited = Splat(
-        xyz=np.vstack([splat.xyz, *new_xyz]),
-        color=np.vstack([color, np.tile(paint, (n_new, 1))]),
-        opacity=np.append(splat.opacity, np.full(n_new, 0.95)),
-        scale=np.vstack([splat.scale, *new_scale]),
-        rotation=np.vstack([splat.rotation, *new_rotation]),
-    )
+    edited = add_gaussians(replace(splat, color=color), pieces)
+    n_new = len(edited.xyz) - len(splat.xyz)
     return edited, np.append(painted, np.ones(n_new, dtype=bool))
+
+
+def cut_off(splat: Splat, point: np.ndarray, direction: np.ndarray, depth: float) -> np.ndarray:
+    """Which Gaussians come off if we cut the object with a plane, `depth` below the point."""
+    height = (splat.xyz - point) @ direction + depth            # positive = above the plane
+    above = np.where((height > 0) & (splat.opacity > VISIBLE))[0]
+    closest = np.linalg.norm(splat.xyz[above] - point, axis=1).argmin()
+
+    # divide the space in small cubes and group the full ones that touch each other
+    corner = splat.xyz[above].min(axis=0)
+    cubes = np.floor((splat.xyz - corner) / (CUBE * object_size(splat))).astype(int) + 1
+    last = cubes[above].max(axis=0) + 1
+    full = np.zeros(last + 1, dtype=bool)
+    full[tuple(cubes[above].T)] = True
+    groups, _ = ndimage.label(full, structure=TOUCHING)
+
+    # keep the group of our point: the others are different parts of the object
+    group = ndimage.binary_dilation(groups == groups[tuple(cubes[above[closest]])], structure=TOUCHING)
+    in_grid = ((cubes >= 0) & (cubes <= last)).all(axis=1)
+    return (height > 0) & in_grid & group[tuple(cubes.clip(0, last).T)]
+
+
+def split_big(splat: Splat, rows: np.ndarray) -> Splat:
+    """Replace some big Gaussians with small pieces of the same color, so that they can be cut."""
+    size = object_size(splat)
+    pieces = []
+    for i in rows[splat.opacity[rows] > VISIBLE]:               # the almost invisible ones are just dropped
+        points, piece_scale = small_pieces(splat, i, size * PIECE, 0.3 * size * LIFT)
+        pieces.append((points, surface_color(splat, splat.xyz[i]), piece_scale, splat.rotation[i]))
+    keep = np.ones(len(splat.xyz), dtype=bool)
+    keep[rows] = False
+    kept = Splat(splat.xyz[keep], splat.color[keep], splat.opacity[keep], splat.scale[keep], splat.rotation[keep])
+    return add_gaussians(kept, pieces)
+
+
+def missing(splat: Splat, rng: np.random.Generator) -> tuple[Splat, Splat, np.ndarray]:
+    """Remove a random part that sticks out.
+
+    Returns the splat just before removing it, the edited splat, and which Gaussians were removed.
+    """
+    size = object_size(splat)
+    visible = splat.opacity > VISIBLE
+    while True:
+        point, _ = pick_start(splat, rng)
+        direction = rng.choice([-1, 1]) * np.eye(3)[rng.integers(3)]     # along x, y or z
+        largest = size * rng.uniform(0.10, 0.22)
+
+        # cut deeper and deeper, and stop just before the part becomes too large
+        part, length = None, 0
+        for step in np.arange(0.01, 0.22, 0.01) * size:
+            deeper = cut_off(splat, point, direction, step)
+            extent = np.ptp(splat.xyz[deeper & visible], axis=0).max()
+            if extent > largest:
+                break
+            part, length, depth = deeper, extent, step
+        if length > 0.08 * size:
+            break
+
+    # big Gaussians that cross the cut would leave a ragged edge: split them, then cut
+    largest_side = splat.scale.max(axis=1)
+    height = (splat.xyz - point) @ direction + depth
+    reach = np.linalg.norm((direction @ rotation_matrices(splat.rotation)) * splat.scale, axis=1)
+    low, high = splat.xyz[part].min(axis=0), splat.xyz[part].max(axis=0)
+    near = ((splat.xyz > low - largest_side[:, None]) & (splat.xyz < high + largest_side[:, None])).all(axis=1)
+    crossing = near & (largest_side > size * PIECE) & (np.abs(height) < 2.5 * reach)
+    before = split_big(splat, np.where(crossing)[0])
+    removed = cut_off(before, point, direction, depth)
+    return before, replace(before, opacity=np.where(removed, 0, before.opacity)), removed
+
+
+def spike(base: np.ndarray, tip: np.ndarray, thickness: float) -> tuple[np.ndarray, np.ndarray]:
+    """A small spike: a row of round Gaussians from base to tip, thinner and thinner."""
+    along = np.linspace(0, 1, 25)[:, None]
+    return base + along * (tip - base), np.repeat(thickness * (1 - 0.85 * along), 3, axis=1)
+
+
+def burr(splat: Splat, rng: np.random.Generator) -> tuple[Splat, np.ndarray]:
+    """Add a small group of spikes that stick out. Returns the edited splat and the new Gaussians."""
+    size = object_size(splat)
+    point, looking = pick_start(splat, rng)
+    radius = size * rng.uniform(0.015, 0.05)
+    length = size * rng.uniform(0.03, 0.06)
+    paint = surface_color(splat, point)
+
+    # outward direction: the thin side of the flat Gaussians around the point
+    visible = np.where(splat.opacity > VISIBLE)[0]
+    closest = visible[np.linalg.norm(splat.xyz[visible] - point, axis=1).argsort()[:20]]
+    axes = rotation_matrices(splat.rotation[closest])
+    normals = axes[np.arange(20), :, splat.scale[closest].argmin(axis=1)]
+    normals *= -np.sign(normals @ looking)[:, None]           # all towards who is looking
+    outward = np.median(normals, axis=0)
+    outward /= np.linalg.norm(outward)
+
+    new = []
+    for k in range(rng.integers(8, 20)):
+        # look again from the same side, a little to the left or right: that is where the spike starts
+        aside = rng.normal(size=3) * radius / 2 if k > 0 else 0       # the first one is at the point itself
+        base = first_hit(splat, point + aside - size * looking, looking)
+        if base is None or np.linalg.norm(base - point) > 1.5 * radius:
+            continue
+        tip = base + length * rng.uniform(0.4, 1) * (outward + 0.4 * rng.normal(size=3))
+        xyz, scale = spike(base, tip, size * rng.uniform(0.003, 0.006))
+        new.append((xyz, paint * rng.uniform(0.75, 1), scale, [1, 0, 0, 0]))     # some a bit darker
+
+    edited = add_gaussians(splat, new)
+    return edited, np.arange(len(edited.xyz)) >= len(splat.xyz)
