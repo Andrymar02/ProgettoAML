@@ -236,8 +236,8 @@ def burr(splat: Splat, rng: np.random.Generator) -> tuple[Splat, np.ndarray]:
     """Add a small group of spikes that stick out. Returns the edited splat and the new Gaussians."""
     size = object_size(splat)
     point, looking = pick_start(splat, rng)
-    radius = size * rng.uniform(0.015, 0.05)
-    length = size * rng.uniform(0.05, 0.10)
+    radius = size * rng.uniform(0.03, 0.06)
+    length = size * rng.uniform(0.08, 0.14)
     paint = surface_color(splat, point)
 
     # outward direction: the thin side of the flat Gaussians around the point
@@ -256,7 +256,7 @@ def burr(splat: Splat, rng: np.random.Generator) -> tuple[Splat, np.ndarray]:
         base = first_hit(splat, point + aside - size * looking, looking)
         if base is None or np.linalg.norm(base - point) > 1.5 * radius:
             continue
-        tip = base + length * rng.uniform(0.4, 1) * (outward + 0.4 * rng.normal(size=3))
+        tip = base + length * rng.uniform(0.7, 1) * (outward + 0.4 * rng.normal(size=3))
         xyz, scale = spike(base, tip, size * rng.uniform(0.005, 0.010))
         new.append((xyz, paint * rng.uniform(0.75, 1), scale, [1, 0, 0, 0]))     # some a bit darker
 
