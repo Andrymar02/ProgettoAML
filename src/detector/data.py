@@ -10,13 +10,13 @@ Datasets for Part 3 (step 3 of the guide).
   with Andrea's rendered references. Ground-truth masks are only for the metrics: this
   dataset never goes into training.
 
-Both return the same keys as MockDataset ({"image", "ref", "mask", "type"}), so model,
-training and evaluation code never need to know where a batch comes from. Images are
+Both return the same keys ({"image", "ref", "mask", "type"}), so model, training and
+evaluation code never need to know where a batch comes from. Images are
 prepared exactly like SplatPose does: RGB, resized to 224, ImageNet-normalized; masks are
 resized with nearest neighbour and stored as {0, 1}.
 
 Defect types are always MAD's names (Stains / Missing / Burrs, as in the test folders):
-mocks use them, and Angelo writes them in meta.json as {"type": "Stains"}. Per-image files of the
+Angelo writes them in meta.json as {"type": "Stains"}. Per-image files of the
 test set (Andrea's renders, maps, poses) are keyed by image_id: <type>_<name>, e.g. Burrs_0.
 """
 
@@ -32,9 +32,8 @@ import torch
 from PIL import Image
 from torch.utils.data import Dataset
 
-from .augment import composite, jitter_reference, object_mask
 from .common import (DEFECT_TYPES, MAD_SIM_DIR, RENDERS_DIR, SPLATPOSE_INPUT_SIZE,
-                     SYNTHETIC_DIR, to_tensor)
+                     SYNTHETIC_DIR, denormalize, to_tensor)
 
 SIZE = SPLATPOSE_INPUT_SIZE
 
@@ -91,17 +90,32 @@ def _numeric_sort(paths):
 
 # --- Synthetic set (training / validation) ----------------------------------------------------
 
-def _ref_unperturbed(meta: dict, edit: Path, view: str) -> bool:
-    """True if meta.json says this view's ref was rendered at the unperturbed pose
-    (rot_deg = trans_frac = 0, the v1 fallback of the contract). Fails loudly if the
-    required "ref_perturbation" entry is missing, instead of guessing."""
+def _check_ref_perturbed(meta: dict, edit: Path, view: str) -> None:
+    """The two-stream head learns to ignore small misalignments only because Angelo's ref is
+    rendered at a perturbed pose. A ref at the unperturbed pose (rot_deg = trans_frac = 0)
+    would be pixel-aligned with the image and teach "any difference = defect": stop instead."""
     key = Path(view).stem
     try:
         pert = meta["ref_perturbation"][key]
-        return float(pert["rot_deg"]) == 0 and float(pert["trans_frac"]) == 0
+        unperturbed = float(pert["rot_deg"]) == 0 and float(pert["trans_frac"]) == 0
     except (KeyError, TypeError) as e:
         raise ValueError(f'{edit}/meta.json: missing "ref_perturbation" -> "{key}" -> '
                          '"rot_deg"/"trans_frac" (required by the data contract)') from e
+    if unperturbed:
+        raise ValueError(f"{edit}, view {key}: ref rendered at the unperturbed pose; "
+                         "the detector needs refs at a perturbed pose")
+
+
+def composite(real: np.ndarray, image: np.ndarray, clean: np.ndarray) -> np.ndarray:
+    """Moves a rendered defect onto the real training photo of the same view: real + (image - clean).
+
+    image and clean are renders of the edited and of the defect-free splat from the same camera,
+    so their difference is the defect alone and zero elsewhere. The splat was fitted to these
+    training photos, so it stays aligned with them and the defect lands in the right place.
+    The result has MAD's image style everywhere outside the defect, like the test images.
+    """
+    out = real.astype(np.int16) + image.astype(np.int16) - clean.astype(np.int16)
+    return np.clip(out, 0, 255).astype(np.uint8)
 
 
 def _read(path: Path) -> np.ndarray:
@@ -148,7 +162,9 @@ class TripletDataset(Dataset):
     Each view has four files with the same name (contract, "Convenzioni sui nomi", point 2):
     image/ and mask/ at the view's pose P, clean/ = the same render without the defect at P,
     ref/ = the default splat rendered at a slightly PERTURBED pose P', like SplatPose's
-    reference at test time. meta.json records the perturbation of each view.
+    reference at test time: this misalignment is what teaches the two-stream head that a
+    small pose error is not a defect. meta.json records the perturbation of each view, and a
+    view with an unperturbed ref is refused.
 
     The train/val split is done by edit_id, not by view: two nearby views of the same edit
     look almost the same, so splitting by view would leak and make validation optimistic.
@@ -165,22 +181,13 @@ class TripletDataset(Dataset):
             head must also see normal images: a normal sample is clean/ shown as the image,
             with ref/ as the reference and an empty mask.
         val_frac: fraction of edits held out for validation.
-        jitter_ref: 2D perturbation of the reference (augment.jitter_reference: shift,
-            rotation, blur, color), a stand-in for the 3D pose perturbation. Without any
-            misalignment the two-stream head learns "any difference = defect".
-            None (default) follows the contract: jitter only the views whose meta.json says
-            rot_deg = trans_frac = 0, i.e. a ref rendered at the unperturbed pose (v1
-            fallback); refs already rendered at a perturbed pose are used as they are.
-            True / False force it on / off for every view. Only the ref is touched, so image
-            and mask stay aligned. Random at every epoch in train, fixed (seed + index) in val.
-        seed: seed for the split, the subsampling, the validation normals and the
-            validation jitter.
+        seed: seed for the split, the subsampling and the validation normals.
         root: synthetic/ folder (default: the one on the shared Drive).
         preload: keep the whole class in RAM at 224x224 instead of reading the PNGs at every
-            epoch. Same samples, much faster; the random parts (normals, jitter) stay random.
+            epoch. Same samples, much faster; the normals stay random.
         real_images: show the real MAD-Sim training photo of the view instead of the render.
             A normal sample is the photo itself; a defective one is the photo with Angelo's
-            defect moved onto it (augment.composite). The reference stays Angelo's render, so
+            defect moved onto it (composite). The reference stays Angelo's render, so
             the pairs look like the test ones: MAD image against a 3DGS render. Allowed
             because these are training photos (the TA accepted it, Q&A of 29/11 and 13/12);
             test images are never read here.
@@ -188,7 +195,7 @@ class TripletDataset(Dataset):
     """
 
     def __init__(self, classname: str, split: str, types=None, max_samples=None,
-                 p_normal: float = 0.25, val_frac: float = 0.15, jitter_ref: bool | None = None,
+                 p_normal: float = 0.25, val_frac: float = 0.15,
                  seed: int = 0, root: Path | str = SYNTHETIC_DIR, preload: bool = False,
                  real_images: bool = False, mad_root: Path | str = MAD_SIM_DIR):
         if split not in ("train", "val"):
@@ -205,8 +212,8 @@ class TripletDataset(Dataset):
         self.edit_ids = sorted(edits[i].name for i in chosen)
 
         wanted = None if types is None else {check_type(t) for t in types}
-        # (edit_dir, view file name, type, ref at the unperturbed pose?)
-        self.items: list[tuple[Path, str, str, bool]] = []
+        # (edit_dir, view file name, type)
+        self.items: list[tuple[Path, str, str]] = []
         for name in self.edit_ids:
             edit = class_dir / name
             meta = json.loads((edit / "meta.json").read_text())
@@ -214,7 +221,8 @@ class TripletDataset(Dataset):
             if wanted is not None and dtype not in wanted:
                 continue
             for view in sorted(p.name for p in (edit / "image").glob("*.png")):
-                self.items.append((edit, view, dtype, _ref_unperturbed(meta, edit, view)))
+                _check_ref_perturbed(meta, edit, view)
+                self.items.append((edit, view, dtype))
 
         if split == "train" and max_samples is not None and max_samples < len(self.items):
             keep = np.random.default_rng(seed + 1).choice(len(self.items), max_samples, replace=False)
@@ -222,10 +230,10 @@ class TripletDataset(Dataset):
         if not self.items:
             raise ValueError(f"no samples left for {classname}/{split} with types={types}")
 
-        self.split, self.p_normal, self.jitter_ref, self.seed = split, p_normal, jitter_ref, seed
+        self.split, self.p_normal, self.seed = split, p_normal, seed
         self.photos: dict[str, Path] = {}
         if real_images:
-            self.photos = {view: train_photo(mad_root, classname, view) for _, view, _, _ in self.items}
+            self.photos = {view: train_photo(mad_root, classname, view) for _, view, _ in self.items}
             missing = [str(p) for p in self.photos.values() if not p.is_file()]
             if missing:
                 raise FileNotFoundError(f"{len(missing)} training photos missing, e.g. {missing[:3]}")
@@ -248,21 +256,9 @@ class TripletDataset(Dataset):
             return np.random.default_rng(self.seed + 10_000 + i).random() < self.p_normal
         return torch.rand(1).item() < self.p_normal   # torch RNG: differs across workers
 
-    def _jitter_rng(self, i: int) -> np.random.Generator:
-        if self.split == "val":       # fixed: the same perturbation every run
-            return np.random.default_rng(self.seed + 20_000 + i)
-        # torch-seeded: different across workers, reproducible with torch.manual_seed
-        return np.random.default_rng(int(torch.randint(0, 2**31 - 1, (1,)).item()))
-
-    def _reference(self, ref: np.ndarray, unperturbed: bool, i: int) -> np.ndarray:
-        jitter = unperturbed if self.jitter_ref is None else self.jitter_ref
-        if not jitter:
-            return ref
-        return jitter_reference(ref, object_mask(ref), self._jitter_rng(i))
-
     def __getitem__(self, i: int) -> dict:
-        edit, view, dtype, unperturbed = self.items[i]
-        ref = self._reference(self._load(edit / "ref" / view), unperturbed, i)
+        edit, view, dtype = self.items[i]
+        ref = self._load(edit / "ref" / view)
         clean = self._load(edit / "clean" / view)
         base = self._load(self.photos[view]) if self.photos else clean   # what a normal view looks like
         if self._is_normal(i):
@@ -330,3 +326,27 @@ class MadTestDataset(Dataset):
         if self.has_ref:
             sample["ref"] = to_tensor(load_rgb(it["ref_path"]))
         return sample
+
+
+def preview(ds: Dataset, n: int = 8, path: str | Path | None = None):
+    """Grid of n samples (reference / image / mask / image with mask contour) to eyeball that
+    the defects sit on the object and the masks match them."""
+    import cv2
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(n, 4, figsize=(8, 2 * n))
+    for row in range(n):
+        s = ds[row]
+        img, ref, mask = denormalize(s["image"]), denormalize(s["ref"]), s["mask"][0].numpy()
+        overlay = img.copy()
+        contours, _ = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        cv2.drawContours(overlay, contours, -1, (255, 0, 0), 1)
+        for ax, im, title in zip(axes[row], [ref, img, mask, overlay],
+                                 ["reference", f"image ({s['type']})", "mask", "contour"]):
+            ax.imshow(im, cmap="gray" if im.ndim == 2 else None)
+            ax.set_title(title, fontsize=8)
+            ax.axis("off")
+    fig.tight_layout()
+    if path is not None:
+        fig.savefig(path, dpi=100)
+    return fig

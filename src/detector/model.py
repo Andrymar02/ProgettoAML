@@ -76,7 +76,7 @@ class Head(nn.Module):
         width: channels each scale is reduced to before fusing.
         prior: defect probability the head predicts everywhere at initialization (RetinaNet's
             trick, set through the bias of the last conv). Starting from "almost all normal"
-            instead of p=0.5 everywhere makes focal + Dice converge much faster: on 16 mocks,
+            instead of p=0.5 everywhere makes focal + Dice converge much faster: on a batch of 16,
             loss 0.28 instead of 0.96 after 60 steps.
     """
 

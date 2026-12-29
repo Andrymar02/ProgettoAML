@@ -16,7 +16,7 @@ run_class.py). Writing straight to the Drive mount is fragile: a folder created 
 vanish for a while, and a training step must never fail because of it.
 
 The best checkpoint is picked on the SYNTHETIC validation split, never on the MAD test set.
-The learning rate follows a cosine from cfg.lr down to 0 at the last iteration (default), so
+The learning rate follows a cosine from cfg.lr down to 0 at the last iteration, so
 the last validations are taken on a model that has stopped moving.
 The loop counts iterations, not epochs: every run does the same number of steps whatever the
 dataset size, so the scaling curve measures the amount of data, not the training time.
@@ -25,7 +25,6 @@ Usage:
 
     python -m src.detector.train --class 02Unicorn --variant two --data synthetic
     python -m src.detector.train --class 02Unicorn --variant two --data composite
-    python -m src.detector.train --class 02Unicorn --variant single --data mock --iters 500
 """
 
 from __future__ import annotations
@@ -45,33 +44,24 @@ from ..metrics import compute_image_auroc
 from .common import CHECKPOINTS_DIR, DEVICE, RunConfig, denormalize, save_config, set_seed
 from .data import TripletDataset
 from .losses import anomaly_maps, detector_loss, image_score
-from .mock import MockDataset
 from .model import Detector
 
 VAL_EVERY = 250          # iterations between two validations (and two saves of last.pt)
-MOCK_TRAIN_SIZE = 2000   # mock "epoch" length: mocks are generated on the fly, any size works
-MOCK_VAL_SIZE = 200
 LOG_FIELDS = ["iter", "lr", "train_loss", "val_loss", "image_auroc", "pixel_auroc", "val_score", "minutes"]
 
 
 # --------------------------------------------------------------------------- data
 
 def build_datasets(cfg: RunConfig, data_root: Path | str | None = None):
-    """Train and validation sets for cfg.data: "mock" (MAD-Sim training images with 2D
-    defects), "synthetic" (Angelo's triplets) or "composite" (Angelo's defects moved onto the
-    real MAD training photos, same references). data_root overrides the Drive folder."""
-    if cfg.data == "mock":
-        if cfg.types or cfg.max_samples:
-            raise ValueError("types and max_samples only apply to synthetic data")
-        kw = {} if data_root is None else {"root": data_root}
-        return (MockDataset(cfg.classname, n=MOCK_TRAIN_SIZE, **kw),
-                MockDataset(cfg.classname, n=MOCK_VAL_SIZE, fixed=True, seed=cfg.seed + 1, **kw))
+    """Train and validation sets for cfg.data: "synthetic" (Angelo's triplets) or "composite"
+    (Angelo's defects moved onto the real MAD training photos, same references).
+    data_root overrides the Drive folder."""
     if cfg.data in ("synthetic", "composite"):
         kw = ({"types": cfg.types, "seed": cfg.seed, "preload": True, "real_images": cfg.data == "composite"}
               | ({} if data_root is None else {"root": data_root}))
         return (TripletDataset(cfg.classname, "train", max_samples=cfg.max_samples, **kw),
                 TripletDataset(cfg.classname, "val", **kw))
-    raise ValueError(f"unknown data {cfg.data!r}: use 'mock', 'synthetic' or 'composite'")
+    raise ValueError(f"unknown data {cfg.data!r}: use 'synthetic' or 'composite'")
 
 
 def forever(loader: DataLoader):
@@ -181,8 +171,6 @@ def train(cfg: RunConfig, out_root: Path | str = CHECKPOINTS_DIR,
     """
     if cfg.variant not in ("single", "two"):
         raise ValueError("variant must be 'single' or 'two'")
-    if cfg.lr_schedule not in ("cosine", "constant"):
-        raise ValueError("lr_schedule must be 'cosine' or 'constant'")
     out_dir = Path(out_root) / cfg.run_name
     work_dir = out_dir if work_root is None else Path(work_root) / cfg.run_name
     if not (work_dir / "last.pt").exists():
@@ -198,20 +186,17 @@ def train(cfg: RunConfig, out_root: Path | str = CHECKPOINTS_DIR,
 
     model = Detector(two_stream=cfg.variant == "two").to(DEVICE)
     opt = torch.optim.Adam(model.head.parameters(), lr=cfg.lr)   # only the head is trained
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.iters) if cfg.lr_schedule == "cosine" else None
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.iters)
     start, best_key = 0, (-1.0, float("-inf"))
 
     if last_path.exists():                                        # resume after a disconnection
         saved = json.loads((work_dir / "config.json").read_text())
-        # runs saved before lr_schedule existed used a constant learning rate
-        if (saved["config_label"], saved.get("lr_schedule", "constant")) != (cfg.config_label, cfg.lr_schedule):
-            raise ValueError(f"{work_dir} holds a different run ({saved['config_label']}, "
-                             f"lr_schedule {saved.get('lr_schedule', 'constant')})")
+        if saved["config_label"] != cfg.config_label:
+            raise ValueError(f"{work_dir} holds a different run ({saved['config_label']})")
         state = torch.load(last_path, map_location=DEVICE, weights_only=False)
         model.head.load_state_dict(state["head"])
         opt.load_state_dict(state["opt"])
-        if sched is not None:
-            sched.load_state_dict(state["sched"])
+        sched.load_state_dict(state["sched"])
         start, best_key = state["iter"], tuple(state["best_key"])
         torch.set_rng_state(state["rng"].cpu())   # map_location moved it to the GPU; it must be on CPU
         print(f"resuming {cfg.run_name} from iteration {start}")
@@ -232,8 +217,7 @@ def train(cfg: RunConfig, out_root: Path | str = CHECKPOINTS_DIR,
         opt.zero_grad()
         loss.backward()
         opt.step()
-        if sched is not None:
-            sched.step()
+        sched.step()
         running.append(loss.item())
 
         if it % VAL_EVERY == 0 or it == cfg.iters:
@@ -249,7 +233,7 @@ def train(cfg: RunConfig, out_root: Path | str = CHECKPOINTS_DIR,
                 best_key = key
                 _save({"head": model.head.state_dict(), "iter": it, **metrics}, best_path)
             _save({"head": model.head.state_dict(), "opt": opt.state_dict(), "iter": it,
-                   "sched": None if sched is None else sched.state_dict(),
+                   "sched": sched.state_dict(),
                    "best_key": best_key, "rng": torch.get_rng_state()}, last_path)
             sync_run(work_dir, out_dir)
             print(f"[{it}/{cfg.iters}] train {row['train_loss']:.3f} | val loss {metrics['val_loss']:.3f} "
@@ -292,13 +276,12 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Train one detector head (Part 3).")
     p.add_argument("--class", dest="classname", required=True, help="MAD class, e.g. 02Unicorn")
     p.add_argument("--variant", choices=["single", "two"], required=True)
-    p.add_argument("--data", choices=["mock", "synthetic", "composite"], default="synthetic")
+    p.add_argument("--data", choices=["synthetic", "composite"], default="synthetic")
     p.add_argument("--types", nargs="+", default=None, help="e.g. Stains Burrs (default: all)")
     p.add_argument("--max-samples", type=int, default=None)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--iters", type=int, default=RunConfig.iters)
     p.add_argument("--lr", type=float, default=RunConfig.lr)
-    p.add_argument("--lr-schedule", choices=["cosine", "constant"], default=RunConfig.lr_schedule)
     p.add_argument("--batch-size", type=int, default=RunConfig.batch_size)
     p.add_argument("--out", default=str(CHECKPOINTS_DIR), help="checkpoints/detector folder")
     p.add_argument("--data-root", default=None, help="override MAD-Sim / synthetic folder")
@@ -306,7 +289,7 @@ def main() -> None:
     p.add_argument("--work-root", default=None, help="local folder to train in, e.g. /content/runs")
     a = p.parse_args()
     cfg = RunConfig(variant=a.variant, classname=a.classname, data=a.data, types=a.types,
-                    max_samples=a.max_samples, seed=a.seed, lr=a.lr, lr_schedule=a.lr_schedule,
+                    max_samples=a.max_samples, seed=a.seed, lr=a.lr,
                     batch_size=a.batch_size, iters=a.iters)
     print("run folder:", train(cfg, out_root=a.out, data_root=a.data_root, num_workers=a.workers,
                                work_root=a.work_root))
