@@ -117,6 +117,40 @@ def restore_from_backup(result_dir: Path, backup_dir: Path | None) -> None:
     shutil.copytree(backup_dir, result_dir, dirs_exist_ok=True)
 
 
+def export_contract_artifacts(result_dir: Path, classname: str, config: str) -> None:
+    """Copies the data-contract exports (poses/renders/anomaly maps, written locally by
+    train_and_render.py under result_dir - see the notebook's patches cell) to their Drive
+    home: poses/, renders/, anomaly_maps/, siblings of splats/ under AML_project/, not
+    nested inside it like the splat backup is. Same hardcoded Colab Drive path as
+    DEFAULT_DRIVE_BACKUP_ROOT, just one level up (its parent).
+    """
+    drive_root = DEFAULT_DRIVE_BACKUP_ROOT.parent  # .../AML_project
+    if not drive_root.exists():
+        print("[run_class] Drive non montato, salto l'export di poses/renders/anomaly_maps")
+        return
+
+    poses_file = result_dir / "test_poses.pt"
+    if poses_file.exists():
+        dest = drive_root / "poses" / classname / config
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(poses_file, dest / "test_poses.pt")
+        print(f"[run_class] poses copiate in {dest}")
+
+    renders_dir = result_dir / "renders"
+    if renders_dir.exists():
+        dest = drive_root / "renders" / classname / config
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(renders_dir, dest, dirs_exist_ok=True)
+        print(f"[run_class] renders copiati in {dest}")
+
+    anomaly_maps_dir = result_dir / "anomaly_maps"
+    if anomaly_maps_dir.exists():
+        dest = drive_root / "anomaly_maps" / classname / config
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(anomaly_maps_dir, dest, dirs_exist_ok=True)
+        print(f"[run_class] anomaly maps copiate in {dest}")
+
+
 def run_splatpose(
     classname: str,
     gauss_iters: int,
@@ -125,6 +159,7 @@ def run_splatpose(
     prefix: str,
     data_path: str,
     backup_dir: Path | None,
+    config: str = "default",
     skip_training: bool = False,
 ) -> tuple[str, float, float, float, float, int | None]:
     """Runs train_and_render.py for one class, returns (stdout, wall_seconds, image_auroc,
@@ -195,6 +230,8 @@ def run_splatpose(
 
     if proc.returncode != 0:
         raise RuntimeError(f"train_and_render.py failed with exit code {proc.returncode}")
+
+    export_contract_artifacts(result_dir, classname, config)
 
     full_output = "".join(lines)
     image_match = RE_IMAGE_AUROC.search(full_output)
@@ -268,6 +305,7 @@ def main() -> None:
         prefix=prefix,
         data_path=args.data_path,
         backup_dir=backup_dir,
+        config=args.config,
         skip_training=args.skip_training,
     )
 
