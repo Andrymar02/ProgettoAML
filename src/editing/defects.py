@@ -223,6 +223,11 @@ def missing(splat: Splat, rng: np.random.Generator) -> tuple[Splat, Splat, np.nd
     crossing = near & (largest_side > size * PIECE) & (np.abs(height) < 2.5 * reach)
     before = split_big(splat, np.where(crossing)[0])
     removed = cut_off(before, point, direction, depth)
+
+    # the new pieces can join the part to the rest of the object: if too much comes off, try again
+    gone = before.xyz[removed & (before.opacity > VISIBLE)]
+    if np.ptp(gone, axis=0).max() > 0.3 * size:
+        return missing(splat, rng)
     return before, replace(before, opacity=np.where(removed, 0, before.opacity)), removed
 
 
