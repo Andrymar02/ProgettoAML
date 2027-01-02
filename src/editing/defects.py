@@ -201,7 +201,7 @@ def missing(splat: Splat, rng: np.random.Generator) -> tuple[Splat, Splat, np.nd
     while True:
         point, _ = pick_start(splat, rng)
         direction = rng.choice([-1, 1]) * np.eye(3)[rng.integers(3)]     # along x, y or z
-        largest = size * rng.uniform(0.10, 0.22)
+        largest = size * rng.uniform(0.10, 0.30)
 
         # cut deeper and deeper, and stop just before the part becomes too large
         part, length = None, 0
@@ -226,7 +226,7 @@ def missing(splat: Splat, rng: np.random.Generator) -> tuple[Splat, Splat, np.nd
 
     # the new pieces can join the part to the rest of the object: if too much comes off, try again
     gone = before.xyz[removed & (before.opacity > VISIBLE)]
-    if np.ptp(gone, axis=0).max() > 0.3 * size:
+    if np.ptp(gone, axis=0).max() > 0.4 * size:
         return missing(splat, rng)
     return before, replace(before, opacity=np.where(removed, 0, before.opacity)), removed
 
